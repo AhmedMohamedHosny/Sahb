@@ -1,0 +1,6 @@
+storage/downloads/*
+storage/jobs/*
+storage/cookies.txt
+!storage/downloads/.gitkeep
+!storage/jobs/.gitkeep
+bin/

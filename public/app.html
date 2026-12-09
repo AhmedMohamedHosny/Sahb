@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>سَحب — تحميل الفيديو والصوت من أي منصة</title>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">⚡ <span>سَحب</span> <small>Universal Downloader</small></div>
+    <div class="top-right">
+      <span id="engineStatusBadge" class="status-pill">جاري الفحص...</span>
+      <button type="button" class="btn-ghost" id="btnOpenCookiesModal">⚙️ إعدادات يوتيوب</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- صندوق لصق الرابط -->
+    <section class="card hero-card">
+      <h1>حمّل أي فيديو أو صوت بأعلى جودة من 1000+ منصة</h1>
+      <p class="muted">يوتيوب • فيسبوك • تيك توك • إنستجرام • X • ساوند كلاود — اختر الدقة أو اسحب الصوت فقط مع عرض الحجم بالميجا.</p>
+
+      <form id="inspectForm" class="url-bar">
+        <input type="url" id="inpUrl" placeholder="الصق رابط الفيديو أو المقطع هنا (https://...)" required dir="ltr" />
+        <button type="button" class="btn-ghost" id="btnPasteUrl" title="لصق من الحافظة">📋 لصق</button>
+        <button type="submit" class="btn-primary" id="btnInspect">تحليل الرابط 🔍</button>
+      </form>
+
+      <div id="inspectLoader" class="loader-bar hidden">
+        <span class="spinner"></span>
+        <span>جاري جلب بيانات الفيديو وحساب أحجام كل الجودات...</span>
+      </div>
+    </section>
+
+    <!-- نتيجة التحليل واختيار الجودة -->
+    <section id="resultCard" class="card result-card hidden">
+      <div class="media-head">
+        <img id="mediaThumb" class="media-thumb" src="" alt="" />
+        <div class="media-info">
+          <div class="media-badges">
+            <span class="badge-platform" id="mediaPlatform">YouTube</span>
+            <span class="badge-dur" id="mediaDuration">00:00</span>
+          </div>
+          <h2 id="mediaTitle">—</h2>
+          <p class="muted" id="mediaUploader">—</p>
+        </div>
+      </div>
+
+      <!-- قص اختياري -->
+      <div class="trim-bar">
+        <span class="trim-label">✂️ قص مقطع محدد (اختياري):</span>
+        <input type="text" id="inpTrimStart" placeholder="من 00:00" dir="ltr" />
+        <span>إلى</span>
+        <input type="text" id="inpTrimEnd" placeholder="إلى 01:30" dir="ltr" />
+      </div>
+
+      <!-- تبويب فيديو / صوت فقط -->
+      <div class="mode-tabs">
+        <button type="button" class="mode-tab active" data-mtab="video">🎬 فيديو (MP4)</button>
+        <button type="button" class="mode-tab" data-mtab="audio">🎵 صوت فقط (MP3 / M4A)</button>
+      </div>
+
+      <div id="formatsGrid" class="formats-grid"></div>
+
+      <!-- شريط التقدّم الحي -->
+      <div id="progressBox" class="progress-box hidden">
+        <div class="prog-top">
+          <strong id="progStage">جاري التجهيز...</strong>
+          <span id="progPct" class="prog-pct">0%</span>
+        </div>
+        <div class="prog-track"><div id="progFill" class="prog-fill"></div></div>
+        <div class="prog-foot">
+          <span id="progMeta" class="muted"></span>
+          <a id="manualSaveBtn" class="btn-primary hidden" href="#" download>⬇️ حفظ الملف يدوياً</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- آخر الروابط المحللة -->
+    <section id="historyWrap" class="stack hidden">
+      <h3 class="sec-title">🕒 آخر الروابط</h3>
+      <div id="historyList" class="hist-grid"></div>
+    </section>
+  </main>
+
+  <!-- نافذة إعدادات كوكيز يوتيوب -->
+  <div id="cookiesModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong>🍪 إعدادات تجاوز قيود يوتيوب (cookies.txt)</strong>
+        <button type="button" class="btn-ghost" id="btnCloseCookiesModal">✕</button>
+      </div>
+      <p class="muted" id="cookiesStateHint">—</p>
+      <p class="muted" style="font-size:0.8rem;">
+        إذا ظهر خطأ «Sign in to confirm you're not a bot» على سيرفر سحابي، صدّر ملف <code>cookies.txt</code> من إضافة <strong>Get cookies.txt LOCALLY</strong> على متصفحك وارفعه أو الصقه هنا.
+      </p>
+      <input type="file" id="cookiesFileInput" accept=".txt" />
+      <textarea id="inpCookiesText" rows="5" dir="ltr" placeholder="# Netscape HTTP Cookie File..."></textarea>
+      <div class="modal-actions">
+        <button type="button" class="btn-primary" id="btnSaveCookies">حفظ الكوكيز ✓</button>
+        <button type="button" class="btn-danger" id="btnClearCookies">حذف الكوكيز</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
