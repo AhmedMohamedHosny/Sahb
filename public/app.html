@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>سَحب Pro — تحميل الفيديو والصوت والقوائم والترجمات من أي منصة</title>
+  <title>سَحب Pro v3 — تحميل وبحث يوتيوب وفيسبوك وتيك توك</title>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">⚡ <span>سَحب Pro</span> <small>v2</small></div>
+    <div class="brand">⚡ <span>سَحب Pro</span> <small>v3</small></div>
     <div class="top-right">
       <span id="engineStatusBadge" class="status-pill">جاري الفحص...</span>
       <button type="button" class="btn-ghost" id="btnToggleBatchBox">📋 تحميل متعدد</button>
@@ -18,24 +18,33 @@
   </header>
 
   <main class="shell">
-    <!-- صندوق لصق الرابط -->
+    <!-- صندوق الرابط أو البحث المباشر -->
     <section class="card hero-card">
-      <h1>حمّل أي فيديو أو قائمة تشغيل أو صوت أو ترجمة من 1000+ منصة</h1>
-      <p class="muted">يوتيوب (متجاوز للقيود) • فيسبوك • تيك توك • إنستجرام • X • ساوند كلاود — مع عرض الحجم بالميجا وقص الفصول وملفات ZIP.</p>
+      <h1>الصق أي رابط — أو ابحث في يوتيوب مباشرة وحمّل فوراً</h1>
+      <p class="muted">يدعم يوتيوب (بمحرك 2026 + جسر سحابي بديل)، فيسبوك، تيك توك، إنستجرام، X، ساوند كلاود + قص + مؤثرات صوتية + ترجمات.</p>
 
       <form id="inspectForm" class="url-bar">
-        <input type="url" id="inpUrl" placeholder="الصق رابط فيديو أو قائمة تشغيل هنا (https://...)" required dir="ltr" />
+        <input type="text" id="inpUrl" placeholder="الصق رابطاً (https://...) أو اكتب اسم فيديو للبحث في يوتيوب..." required />
         <button type="button" class="btn-ghost" id="btnPasteUrl">📋 لصق</button>
-        <button type="submit" class="btn-primary" id="btnInspect">تحليل الرابط 🔍</button>
+        <button type="submit" class="btn-primary" id="btnInspect">بحث / تحليل 🔍</button>
       </form>
 
       <div id="inspectLoader" class="loader-bar hidden">
         <span class="spinner"></span>
-        <span>جاري تحليل الرابط عبر محرك yt-dlp وتدوير العملاء الذكي...</span>
+        <span id="inspectLoaderTxt">جاري التحليل...</span>
       </div>
     </section>
 
-    <!-- صندوق التحميل الجماعي لعدة روابط -->
+    <!-- نتائج البحث المباشر في يوتيوب -->
+    <section id="searchResultsCard" class="card stack hidden">
+      <div class="modal-head">
+        <strong id="searchResultsTitle">🔍 نتائج البحث في يوتيوب</strong>
+        <button type="button" class="btn-ghost" id="btnCloseSearchCard">✕</button>
+      </div>
+      <div id="searchResultsGrid" class="search-grid"></div>
+    </section>
+
+    <!-- صندوق التحميل الجماعي -->
     <section id="batchCard" class="card stack hidden">
       <div class="modal-head">
         <strong>📋 تحميل عدة روابط مرة واحدة في ملف ZIP</strong>
@@ -58,7 +67,7 @@ https://www.tiktok.com/..."></textarea>
       </div>
     </section>
 
-    <!-- كارت قائمة التشغيل (Playlist) -->
+    <!-- كارت قائمة التشغيل -->
     <section id="playlistCard" class="card stack hidden">
       <div class="pl-head">
         <div>
@@ -70,7 +79,6 @@ https://www.tiktok.com/..."></textarea>
           <button type="button" class="btn-ghost" id="btnPlClearAll">إلغاء الكل</button>
         </div>
       </div>
-
       <div class="pl-controls">
         <select id="selPlType">
           <option value="video">🎬 تحميل القائمة فيديو (MP4)</option>
@@ -83,7 +91,6 @@ https://www.tiktok.com/..."></textarea>
         </select>
         <button type="button" class="btn-primary" id="btnPlDownloadZip">📦 تحميل المحدد (ZIP)</button>
       </div>
-
       <div id="playlistEntries" class="pl-list"></div>
     </section>
 
@@ -101,33 +108,54 @@ https://www.tiktok.com/..."></textarea>
         </div>
       </div>
 
-      <!-- فصول الفيديو (Chapters) -->
       <div id="chaptersBar" class="chapters-bar hidden"></div>
 
-      <!-- شريط القص + دمج الترجمة -->
+      <!-- شريط القص + استوديو المؤثرات (FFmpeg FX) -->
       <div class="trim-bar">
-        <span class="trim-label">✂️ قص (اختياري):</span>
+        <span class="trim-label">✂️ قص:</span>
         <input type="text" id="inpTrimStart" placeholder="00:00" dir="ltr" />
         <span>إلى</span>
         <input type="text" id="inpTrimEnd" placeholder="01:30" dir="ltr" />
+        <select id="selAudioBoost" title="رفع مستوى الصوت">
+          <option value="0">🔊 الصوت: عادي</option>
+          <option value="6">🔊 رفع الصوت +6dB</option>
+          <option value="10">🔊 رفع قوي +10dB</option>
+        </select>
+        <select id="selAudioSpeed" title="سرعة الصوت">
+          <option value="1">⏩ السرعة: 1x</option>
+          <option value="0.85">🐢 أبطأ 0.85x</option>
+          <option value="1.25">⚡ أسرع 1.25x</option>
+          <option value="1.5">🚀 أسرع 1.5x</option>
+        </select>
+        <label class="chk-line" style="font-size:0.78rem;"><input type="checkbox" id="chkMuteVideo" /><span>🔇 صامت</span></label>
         <div id="embedSubWrap" class="embed-sub-wrap hidden">
-          <span>💬</span>
           <select id="selEmbedSub"></select>
         </div>
       </div>
 
-      <!-- تبويبات التحميل الأربعة -->
       <div class="mode-tabs">
         <button type="button" class="mode-tab active" data-mtab="video">🎬 فيديو (MP4)</button>
         <button type="button" class="mode-tab" data-mtab="audio">🎵 صوت (MP3/WAV)</button>
-        <button type="button" class="mode-tab" data-mtab="subs">💬 الترجمات</button>
-        <button type="button" class="mode-tab" data-mtab="extras">✨ أدوات (GIF/غلاف)</button>
+        <button type="button" class="mode-tab" data-mtab="subs">💬 ترجمة ونص</button>
+        <button type="button" class="mode-tab" data-mtab="extras">✨ GIF وغلاف</button>
       </div>
 
       <div id="formatsGrid" class="formats-grid"></div>
+
+      <!-- صندوق عرض النص الكامل للفيديو (Transcript) -->
+      <div id="transcriptBox" class="transcript-box hidden">
+        <div class="modal-head">
+          <strong>📜 النص الكامل للفيديو</strong>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn-primary" id="btnCopyTranscript">📋 نسخ النص</button>
+            <button type="button" class="btn-ghost" id="btnCloseTranscript">✕</button>
+          </div>
+        </div>
+        <textarea id="txtTranscript" rows="7" readonly></textarea>
+      </div>
     </section>
 
-    <!-- شريط التقدّم الحي + سجل الباك إند -->
+    <!-- شريط التقدّم الحي -->
     <section id="progressBox" class="card progress-box hidden">
       <div class="prog-top">
         <strong id="progStage">جاري التجهيز...</strong>
@@ -146,11 +174,14 @@ https://www.tiktok.com/..."></textarea>
 
     <!-- الملفات الجاهزة على السيرفر -->
     <section id="storedFilesBox" class="card stack hidden">
-      <h3 class="sec-title">💾 الملفات الجاهزة حالياً على السيرفر (تُمسح تلقائياً بعد 45 دقيقة)</h3>
+      <div class="modal-head">
+        <h3 class="sec-title">💾 الملفات الجاهزة على السيرفر</h3>
+        <button type="button" class="btn-danger" id="btnClearAllFiles">🧹 تنظيف الكل</button>
+      </div>
       <div id="storedFilesList" class="stack"></div>
     </section>
 
-    <!-- آخر الروابط المحللة -->
+    <!-- آخر الروابط -->
     <section id="historyWrap" class="stack hidden">
       <h3 class="sec-title">🕒 آخر الروابط</h3>
       <div id="historyList" class="hist-grid"></div>
@@ -168,17 +199,23 @@ https://www.tiktok.com/..."></textarea>
       <button type="button" class="btn-primary" id="btnUpdateEngine">🔄 تحديث yt-dlp لآخر إصدار</button>
 
       <div class="divider"></div>
-      <label class="muted">🌐 بروكسي اختياري (HTTP / SOCKS5 — لتجاوز حظر IP السحابي)</label>
-      <input type="text" id="inpProxyUrl" dir="ltr" placeholder="http://user:pass@ip:port أو socks5://..." />
+      <label class="chk-line"><input type="checkbox" id="chkPublicFallback" checked /><span>⚡ تفعيل الجسر السحابي البديل ليوتيوب (يعمل بدون كوكيز)</span></label>
       <label class="chk-line"><input type="checkbox" id="chkForceIpv4" checked /><span>إجبار IPv4 (-4) لمنع حظر يوتيوب السحابي</span></label>
       <label class="chk-line"><input type="checkbox" id="chkEmbedMeta" checked /><span>دمج الغلاف والبيانات تلقائياً داخل ملفات MP3</span></label>
+      <label class="muted">🌐 بروكسي اختياري (HTTP / SOCKS5)</label>
+      <input type="text" id="inpProxyUrl" dir="ltr" placeholder="http://user:pass@ip:port أو socks5://..." />
       <button type="button" class="btn-ghost" id="btnSaveEngineSettings">💾 حفظ إعدادات المحرك</button>
 
       <div class="divider"></div>
-      <strong style="font-size:0.9rem;">🍪 ملف cookies.txt (لتجاوز قيود يوتيوب 100%)</strong>
-      <p class="muted" id="cookiesStateHint" style="font-size:0.8rem;">—</p>
+      <strong style="font-size:0.9rem;">🍪 ما هو ملف cookies.txt؟ (للمشرف فقط عند الحاجة)</strong>
+      <p class="muted" id="cookiesStateHint" style="font-size:0.78rem;">—</p>
+      <p class="muted" style="font-size:0.76rem;background:rgba(255,255,255,0.04);padding:8px;border-radius:10px;">
+        1) ثبت إضافة Chrome: <b>Get cookies.txt LOCALLY</b><br/>
+        2) افتح نافذة تصفح خفي وسجل دخول في YouTube بحساب فرعي<br/>
+        3) اضغط Export من الإضافة وارفع الملف هنا مرة واحدة (الزوار لا يحتاجونه أبداً).
+      </p>
       <input type="file" id="cookiesFileInput" accept=".txt" />
-      <textarea id="inpCookiesText" rows="4" dir="ltr" placeholder="# Netscape HTTP Cookie File..."></textarea>
+      <textarea id="inpCookiesText" rows="3" dir="ltr" placeholder="# Netscape HTTP Cookie File..."></textarea>
       <div class="modal-actions">
         <button type="button" class="btn-primary" id="btnSaveCookies">حفظ الكوكيز ✓</button>
         <button type="button" class="btn-danger" id="btnClearCookies">حذف الكوكيز</button>

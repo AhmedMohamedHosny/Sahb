@@ -29,7 +29,7 @@ class MediaService
             'proxy' => '',
             'forceIpv4' => true,
             'embedMeta' => true,
-            'clientOrder' => 'tv_embedded,android_vr,ios,mweb,android,web',
+            'usePublicFallback' => true,
         ];
         if (!is_file($p)) return $defaults;
         $d = json_decode((string)file_get_contents($p), true);
@@ -39,19 +39,10 @@ class MediaService
     public static function saveSettings(array $input): array
     {
         $cur = self::getSettings();
-        if (array_key_exists('proxy', $input)) {
-            $cur['proxy'] = trim((string)$input['proxy']);
-        }
-        if (array_key_exists('forceIpv4', $input)) {
-            $cur['forceIpv4'] = (bool)$input['forceIpv4'];
-        }
-        if (array_key_exists('embedMeta', $input)) {
-            $cur['embedMeta'] = (bool)$input['embedMeta'];
-        }
-        if (array_key_exists('clientOrder', $input)) {
-            $clean = preg_replace('/[^a-z0-9_,]/i', '', (string)$input['clientOrder']) ?: $cur['clientOrder'];
-            $cur['clientOrder'] = $clean;
-        }
+        if (array_key_exists('proxy', $input)) $cur['proxy'] = trim((string)$input['proxy']);
+        if (array_key_exists('forceIpv4', $input)) $cur['forceIpv4'] = (bool)$input['forceIpv4'];
+        if (array_key_exists('embedMeta', $input)) $cur['embedMeta'] = (bool)$input['embedMeta'];
+        if (array_key_exists('usePublicFallback', $input)) $cur['usePublicFallback'] = (bool)$input['usePublicFallback'];
         file_put_contents(self::settingsPath(), json_encode($cur, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT));
         return $cur;
     }
@@ -62,10 +53,11 @@ class MediaService
             dirname(__DIR__) . '/bin/' . $name,
             '/usr/local/bin/' . $name,
             '/usr/bin/' . $name,
+            (getenv('HOME') ?: '') . '/.deno/bin/' . $name,
             (getenv('HOME') ?: '') . '/.local/bin/' . $name,
         ];
         foreach ($candidates as $bin) {
-            if ($bin === '' || str_starts_with($bin, '/.local')) continue;
+            if ($bin === '' || str_starts_with($bin, '/.')) continue;
             if (is_file($bin) && is_executable($bin)) return $bin;
         }
         $which = trim((string)shell_exec('command -v ' . escapeshellarg($name) . ' 2>/dev/null'));
@@ -76,8 +68,8 @@ class MediaService
     {
         $ytdlp = self::findBin('yt-dlp');
         $ffmpeg = self::findBin('ffmpeg');
+        $deno = self::findBin('deno');
         $node = self::findBin('node');
-        $zipOk = class_exists('ZipArchive') || self::findBin('zip') !== null;
         $ytVer = $ytdlp ? trim((string)shell_exec(escapeshellcmd($ytdlp) . ' --version 2>/dev/null')) : null;
         $sets = self::getSettings();
 
@@ -86,8 +78,7 @@ class MediaService
             'ytDlpReady' => $ytdlp !== null,
             'ytDlpVersion' => $ytVer ?: '',
             'ffmpegReady' => $ffmpeg !== null,
-            'nodeReady' => $node !== null,
-            'zipReady' => $zipOk,
+            'jsRuntime' => $deno ? 'deno' : ($node ? 'node' : 'none'),
             'hasCookies' => is_file(self::cookiesPath()) && filesize(self::cookiesPath()) > 20,
             'hasProxy' => trim((string)$sets['proxy']) !== '',
             'settings' => $sets,
@@ -116,9 +107,7 @@ class MediaService
         foreach ([self::storageDir() . '/downloads', self::storageDir() . '/jobs'] as $dir) {
             foreach (glob($dir . '/*') ?: [] as $file) {
                 if (basename($file) === '.gitkeep') continue;
-                if (is_file($file) && ($now - filemtime($file)) > $ttl) {
-                    @unlink($file);
-                }
+                if (is_file($file) && ($now - filemtime($file)) > $ttl) @unlink($file);
             }
         }
     }
@@ -158,41 +147,76 @@ class MediaService
         return ['ok' => true];
     }
 
+    public static function clearAllStoredFiles(): array
+    {
+        $dir = self::storageDir();
+        foreach ([$dir . '/downloads', $dir . '/jobs'] as $d) {
+            foreach (glob($d . '/*') ?: [] as $f) {
+                if (basename($f) === '.gitkeep') continue;
+                if (is_file($f)) @unlink($f);
+            }
+        }
+        return ['ok' => true, 'message' => 'تم تنظيف جميع الملفات المؤقتة على السيرفر ✓'];
+    }
+
     public static function isYoutubeUrl(string $url): bool
     {
         return (bool)preg_match('/youtube\.com|youtu\.be/i', $url);
     }
 
-    private static function buildArgsForClient(string $url, ?string $ytClient = null, bool $allowPlaylist = false): array
+    public static function extractYoutubeId(string $url): ?string
+    {
+        if (preg_match('#(?:youtu\.be/|youtube\.com/(?:watch\?v=|shorts/|embed/|live/))([a-zA-Z0-9_-]{11})#', $url, $m)) {
+            return $m[1];
+        }
+        if (preg_match('/[?&]v=([a-zA-Z0-9_-]{11})/', $url, $m)) {
+            return $m[1];
+        }
+        return null;
+    }
+
+    private static function buildArgs(string $url, ?string $ytClient = null, bool $allowPlaylist = false): array
     {
         $sets = self::getSettings();
         $args = [
             $allowPlaylist ? '--yes-playlist' : '--no-playlist',
             '--no-warnings',
             '--geo-bypass',
-            '--ignore-errors',
             '--socket-timeout', '20',
             '--retries', '3',
             '--fragment-retries', '3',
-            '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
         ];
 
-        if (!empty($sets['forceIpv4'])) {
-            $args[] = '-4';
+        $deno = self::findBin('deno');
+        $node = self::findBin('node');
+        if ($deno) {
+            $args[] = '--js-runtimes';
+            $args[] = 'deno:' . $deno;
+            $args[] = '--remote-components';
+            $args[] = 'ejs:github';
+        } elseif ($node) {
+            $args[] = '--js-runtimes';
+            $args[] = 'node:' . $node;
+            $args[] = '--remote-components';
+            $args[] = 'ejs:github';
         }
+
+        if (!empty($sets['forceIpv4'])) $args[] = '-4';
         if (!empty($sets['proxy'])) {
             $args[] = '--proxy';
             $args[] = (string)$sets['proxy'];
         }
 
         $cookies = self::cookiesPath();
-        $hasCookies = is_file($cookies) && filesize($cookies) > 20;
-        if ($hasCookies) {
+        if (is_file($cookies) && filesize($cookies) > 20) {
             $args[] = '--cookies';
             $args[] = $cookies;
         }
 
-        if (self::isYoutubeUrl($url) && $ytClient !== null && $ytClient !== '') {
+        if (!self::isYoutubeUrl($url)) {
+            $args[] = '--user-agent';
+            $args[] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36';
+        } elseif ($ytClient !== null && $ytClient !== '' && $ytClient !== 'default') {
             $args[] = '--extractor-args';
             $args[] = 'youtube:player_client=' . $ytClient;
         }
@@ -200,28 +224,228 @@ class MediaService
         return $args;
     }
 
-    private static function getYoutubeClientCascade(): array
-    {
-        $hasCookies = is_file(self::cookiesPath()) && filesize(self::cookiesPath()) > 20;
-        if ($hasCookies) {
-            return ['web,mweb,tv_embedded', 'android_vr,ios', 'default'];
-        }
-        return ['android_vr,tv_embedded', 'ios,mweb', 'android,web_safari', 'default'];
-    }
-
     private static function runCmd(string $bin, array $args): array
     {
         $escaped = escapeshellcmd($bin) . ' ' . implode(' ', array_map('escapeshellarg', $args));
         $proc = proc_open($escaped, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-        if (!is_resource($proc)) {
-            return ['code' => 1, 'out' => '', 'err' => 'تعذر تشغيل محرك التحميل.'];
-        }
+        if (!is_resource($proc)) return ['code' => 1, 'out' => '', 'err' => 'تعذر تشغيل محرك التحميل.'];
         $out = stream_get_contents($pipes[1]) ?: '';
         $err = stream_get_contents($pipes[2]) ?: '';
         fclose($pipes[1]);
         fclose($pipes[2]);
         $code = proc_close($proc);
         return ['code' => $code, 'out' => $out, 'err' => $err];
+    }
+
+    private static function httpGetJson(string $url, int $timeout = 8): ?array
+    {
+        $ctx = stream_context_create([
+            'http' => [
+                'timeout' => $timeout,
+                'header' => "User-Agent: Mozilla/5.0\r\nAccept: application/json\r\n",
+                'ignore_errors' => true,
+            ],
+            'ssl' => ['verify_peer' => false, 'verify_peer_name' => false],
+        ]);
+        $raw = @file_get_contents($url, false, $ctx);
+        if (!is_string($raw) || $raw === '') return null;
+        $j = json_decode($raw, true);
+        return is_array($j) ? $j : null;
+    }
+
+    private static function fallbackYoutubeInspect(string $videoId, string $origUrl): ?array
+    {
+        $pipedMirrors = [
+            'https://api.piped.private.coffee',
+            'https://pipedapi.kavin.rocks',
+            'https://pipedapi.adminforge.de',
+            'https://api.piped.projectsegfau.lt',
+        ];
+        foreach ($pipedMirrors as $base) {
+            $data = self::httpGetJson($base . '/streams/' . rawurlencode($videoId), 7);
+            if (!$data || empty($data['title']) || (empty($data['videoStreams']) && empty($data['audioStreams']))) continue;
+
+            $duration = (int)($data['duration'] ?? 0);
+            $audioStreams = is_array($data['audioStreams'] ?? null) ? $data['audioStreams'] : [];
+            usort($audioStreams, static fn(array $a, array $b): int => (int)($b['bitrate'] ?? 0) <=> (int)($a['bitrate'] ?? 0));
+            $bestAudio = $audioStreams[0] ?? null;
+            $bestAudioUrl = (string)($bestAudio['url'] ?? '');
+            $bestAudioSize = (int)($bestAudio['contentLength'] ?? 0);
+            if ($bestAudioSize <= 0 && $duration > 0) $bestAudioSize = (int)((128000 / 8) * $duration);
+
+            $byHeight = [];
+            foreach ((array)($data['videoStreams'] ?? []) as $vs) {
+                $h = (int)($vs['height'] ?? 0);
+                if ($h < 144 || empty($vs['url'])) continue;
+                $videoOnly = !empty($vs['videoOnly']);
+                $sz = (int)($vs['contentLength'] ?? 0);
+                if ($sz <= 0 && $duration > 0 && !empty($vs['bitrate'])) $sz = (int)(((int)$vs['bitrate'] / 8) * $duration);
+                $total = $videoOnly ? ($sz > 0 ? $sz + $bestAudioSize : 0) : $sz;
+                $isMp4 = stripos((string)($vs['mimeType'] ?? ''), 'mp4') !== false;
+                $score = ($isMp4 ? 30 : 0) + (!$videoOnly ? 20 : 0);
+                if (!isset($byHeight[$h]) || $score > $byHeight[$h]['_s']) {
+                    $byHeight[$h] = [
+                        '_s' => $score,
+                        'formatId' => 'direct',
+                        'directVideoUrl' => (string)$vs['url'],
+                        'directAudioUrl' => $videoOnly ? $bestAudioUrl : '',
+                        'height' => $h,
+                        'label' => self::qualityLabel($h),
+                        'fps' => (int)($vs['fps'] ?? 30),
+                        'ext' => 'mp4',
+                        'hasAudio' => !$videoOnly,
+                        'sizeBytes' => $total,
+                        'sizeMB' => $total > 0 ? round($total / (1024 * 1024), 1) : null,
+                        'sizeExact' => false,
+                    ];
+                }
+            }
+            krsort($byHeight);
+            $videoOptions = [];
+            foreach ($byHeight as $o) { unset($o['_s']); $videoOptions[] = $o; }
+
+            $calcMB = static fn(int $kbps): ?float => $duration > 0 ? round((($kbps * 1000 / 8) * $duration) / (1024 * 1024), 1) : null;
+            $audioOptions = [
+                ['key' => 'mp3_320', 'format' => 'mp3', 'bitrate' => 320, 'label' => 'MP3 — 320 kbps (أعلى نقاء)', 'sizeMB' => $calcMB(320), 'directAudioUrl' => $bestAudioUrl],
+                ['key' => 'mp3_192', 'format' => 'mp3', 'bitrate' => 192, 'label' => 'MP3 — 192 kbps (ممتاز)', 'sizeMB' => $calcMB(192), 'directAudioUrl' => $bestAudioUrl],
+                ['key' => 'mp3_128', 'format' => 'mp3', 'bitrate' => 128, 'label' => 'MP3 — 128 kbps (خفيف)', 'sizeMB' => $calcMB(128), 'directAudioUrl' => $bestAudioUrl],
+                ['key' => 'm4a_best', 'format' => 'm4a', 'bitrate' => 128, 'label' => 'M4A — الصوت الأصلي', 'sizeMB' => $bestAudioSize > 0 ? round($bestAudioSize / (1024 * 1024), 1) : $calcMB(128), 'directAudioUrl' => $bestAudioUrl],
+            ];
+
+            $subtitles = [];
+            foreach (array_slice((array)($data['subtitles'] ?? []), 0, 14) as $sub) {
+                if (empty($sub['code']) || empty($sub['url'])) continue;
+                $subtitles[] = [
+                    'lang' => (string)$sub['code'],
+                    'label' => (string)($sub['name'] ?? $sub['code']) . (!empty($sub['autoGenerated']) ? ' (تلقائية)' : ' (رسمية ✓)'),
+                    'auto' => !empty($sub['autoGenerated']),
+                    'directSubUrl' => (string)$sub['url'],
+                ];
+            }
+
+            $chapters = [];
+            foreach (array_slice((array)($data['chapters'] ?? []), 0, 25) as $idx => $ch) {
+                $nextStart = isset($data['chapters'][$idx + 1]['start']) ? (int)$data['chapters'][$idx + 1]['start'] : $duration;
+                $chapters[] = ['title' => (string)($ch['title'] ?? ''), 'start' => (int)($ch['start'] ?? 0), 'end' => $nextStart];
+            }
+
+            return [
+                'ok' => true,
+                'type' => 'single',
+                'clientUsed' => 'piped_bridge',
+                'media' => [
+                    'url' => $origUrl,
+                    'title' => (string)$data['title'],
+                    'uploader' => (string)($data['uploader'] ?? ''),
+                    'platform' => 'YouTube (جسر سحابي ⚡)',
+                    'thumbnail' => (string)($data['thumbnailUrl'] ?? ('https://i.ytimg.com/vi/' . $videoId . '/hqdefault.jpg')),
+                    'duration' => $duration,
+                    'viewCount' => (int)($data['views'] ?? 0),
+                    'videoOptions' => $videoOptions,
+                    'audioOptions' => $audioOptions,
+                    'subtitles' => $subtitles,
+                    'chapters' => $chapters,
+                ],
+            ];
+        }
+        return null;
+    }
+
+    public static function searchYoutube(string $query): array
+    {
+        $q = trim($query);
+        if (mb_strlen($q) < 2) Response::error('اكتب كلمة بحث واضحة (حرفين على الأقل).', 422);
+
+        $pipedMirrors = [
+            'https://api.piped.private.coffee',
+            'https://pipedapi.kavin.rocks',
+            'https://pipedapi.adminforge.de',
+        ];
+        foreach ($pipedMirrors as $base) {
+            $data = self::httpGetJson($base . '/search?q=' . rawurlencode($q) . '&filter=videos', 6);
+            if ($data && !empty($data['items'])) {
+                $results = [];
+                foreach (array_slice($data['items'], 0, 12) as $it) {
+                    if (($it['type'] ?? '') !== 'stream' || empty($it['url'])) continue;
+                    $vidUrl = str_starts_with((string)$it['url'], 'http')
+                        ? (string)$it['url']
+                        : ('https://www.youtube.com' . (string)$it['url']);
+                    $results[] = [
+                        'title' => (string)($it['title'] ?? ''),
+                        'uploader' => (string)($it['uploaderName'] ?? ''),
+                        'duration' => (int)($it['duration'] ?? 0),
+                        'thumbnail' => (string)($it['thumbnail'] ?? ''),
+                        'url' => $vidUrl,
+                    ];
+                }
+                if ($results) return ['ok' => true, 'results' => $results];
+            }
+        }
+
+        $ytdlp = self::findBin('yt-dlp');
+        if ($ytdlp) {
+            $args = array_merge(self::buildArgs('https://www.youtube.com/', 'default', true), ['--flat-playlist', '-J', 'ytsearch8:' . $q]);
+            $res = self::runCmd($ytdlp, $args);
+            if ($res['code'] === 0 && trim($res['out']) !== '') {
+                $json = json_decode($res['out'], true);
+                $results = [];
+                foreach ((array)($json['entries'] ?? []) as $e) {
+                    $id = (string)($e['id'] ?? '');
+                    if ($id === '') continue;
+                    $results[] = [
+                        'title' => (string)($e['title'] ?? ''),
+                        'uploader' => (string)($e['uploader'] ?? $e['channel'] ?? ''),
+                        'duration' => (int)round((float)($e['duration'] ?? 0)),
+                        'thumbnail' => (string)($e['thumbnails'][0]['url'] ?? ('https://i.ytimg.com/vi/' . $id . '/hqdefault.jpg')),
+                        'url' => 'https://www.youtube.com/watch?v=' . $id,
+                    ];
+                }
+                if ($results) return ['ok' => true, 'results' => $results];
+            }
+        }
+        Response::error('تعذر البحث في يوتيوب حالياً — جرّب لصق رابط الفيديو مباشرة.', 503);
+    }
+
+    public static function fetchTranscript(array $d): array
+    {
+        $directUrl = trim((string)($d['directSubUrl'] ?? ''));
+        $rawText = '';
+
+        if ($directUrl !== '' && preg_match('#^https?://#i', $directUrl)) {
+            $ctx = stream_context_create(['http' => ['timeout' => 10, 'header' => "User-Agent: Mozilla/5.0\r\n"]]);
+            $rawText = (string)(@file_get_contents($directUrl, false, $ctx) ?: '');
+        } else {
+            $url = self::validateUrl((string)($d['url'] ?? ''));
+            $lang = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)($d['lang'] ?? 'ar')) ?: 'ar';
+            $ytdlp = self::findBin('yt-dlp');
+            if (!$ytdlp) Response::error('yt-dlp غير متاح.', 500);
+
+            $tmpId = 'tr_' . bin2hex(random_bytes(5));
+            $tpl = self::storageDir() . '/jobs/' . $tmpId . '.%(ext)s';
+            $args = array_merge(self::buildArgs($url, 'default', false), [
+                '--skip-download', '--write-sub', '--write-auto-sub',
+                '--sub-lang', $lang, '--convert-subs', 'srt', '-o', $tpl, $url,
+            ]);
+            self::runCmd($ytdlp, $args);
+            $files = glob(self::storageDir() . '/jobs/' . $tmpId . '.*') ?: [];
+            if (!empty($files)) {
+                $rawText = (string)file_get_contents($files[0]);
+                foreach ($files as $f) @unlink($f);
+            }
+        }
+
+        if (trim($rawText) === '') Response::error('تعذر استخراج النص لهذه اللغة.', 404);
+
+        $lines = preg_split('/\r?\n/', $rawText) ?: [];
+        $clean = [];
+        $prev = '';
+        foreach ($lines as $ln) {
+            $t = trim(strip_tags($ln));
+            if ($t === '' || $t === 'WEBVTT' || preg_match('/^\d+$/', $t) || str_contains($t, '-->') || str_starts_with($t, 'Kind:') || str_starts_with($t, 'Language:')) continue;
+            $t = html_entity_decode($t, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            if ($t !== $prev) { $clean[] = $t; $prev = $t; }
+        }
+        return ['ok' => true, 'transcript' => implode("\n", $clean)];
     }
 
     public static function validateUrl(string $url): string
@@ -243,13 +467,10 @@ class MediaService
         self::cleanupOldFiles();
         $url = self::validateUrl($rawUrl);
         $ytdlp = self::findBin('yt-dlp');
-        if (!$ytdlp) {
-            Response::error('أداة yt-dlp غير مثبتة على السيرفر — اضغط «🔄 تحديث المحرك» في الإعدادات.', 500);
-        }
+        if (!$ytdlp) Response::error('أداة yt-dlp غير مثبتة — اضغط «🔄 تحديث yt-dlp» في الإعدادات.', 500);
 
-        // 1) اكتشاف قوائم التشغيل (Playlists) وجلب عناصرها بسرعة عبر --flat-playlist
         if (!$forceSingle && self::isPlaylistUrl($url)) {
-            $plArgs = array_merge(self::buildArgsForClient($url, 'android_vr,tv_embedded', true), ['--flat-playlist', '-J', $url]);
+            $plArgs = array_merge(self::buildArgs($url, 'default', true), ['--flat-playlist', '-J', $url]);
             $plRes = self::runCmd($ytdlp, $plArgs);
             if ($plRes['code'] === 0 && trim($plRes['out']) !== '') {
                 $plJson = json_decode($plRes['out'], true);
@@ -262,19 +483,13 @@ class MediaService
                             $eUrl = 'https://www.youtube.com/watch?v=' . $e['id'];
                         }
                         if ($eUrl === '') continue;
-                        $thumb = '';
-                        if (!empty($e['thumbnails'][0]['url'])) {
-                            $thumb = (string)$e['thumbnails'][0]['url'];
-                        } elseif (!empty($e['thumbnail'])) {
-                            $thumb = (string)$e['thumbnail'];
-                        }
                         $entries[] = [
                             'index' => $idx + 1,
                             'id' => (string)($e['id'] ?? $idx),
                             'title' => (string)($e['title'] ?? ('فيديو #' . ($idx + 1))),
                             'url' => $eUrl,
                             'duration' => (int)round((float)($e['duration'] ?? 0)),
-                            'thumbnail' => $thumb,
+                            'thumbnail' => (string)($e['thumbnails'][0]['url'] ?? $e['thumbnail'] ?? ''),
                         ];
                     }
                     if (count($entries) > 1) {
@@ -295,13 +510,13 @@ class MediaService
             }
         }
 
-        // 2) تحليل الفيديو المفرد بتدوير عملاء يوتيوب تلقائياً لتجاوز القيود
-        $clients = self::isYoutubeUrl($url) ? self::getYoutubeClientCascade() : [null];
+        $isYt = self::isYoutubeUrl($url);
+        $clients = $isYt ? ['default', 'tv_embedded,mweb', 'ios,android_vr'] : [null];
         $res = ['code' => 1, 'out' => '', 'err' => ''];
         $usedClient = 'default';
 
         foreach ($clients as $cl) {
-            $args = array_merge(self::buildArgsForClient($url, $cl, false), ['-J', $url]);
+            $args = array_merge(self::buildArgs($url, $cl, false), ['-J', $url]);
             $res = self::runCmd($ytdlp, $args);
             if ($res['code'] === 0 && trim($res['out']) !== '') {
                 $usedClient = $cl ?: 'default';
@@ -309,21 +524,27 @@ class MediaService
             }
         }
 
-        if ($res['code'] !== 0 || trim($res['out']) === '') {
-            $errText = trim($res['err']);
-            if (stripos($errText, 'Sign in to confirm') !== false || stripos($errText, 'bot') !== false || stripos($errText, 'cookies') !== false) {
-                Response::error('يوتيوب قيّد عنوان IP السحابي الحالي — افتح «⚙️ إعدادات يوتيوب» بالأعلى وأضف cookies.txt أو بروكسي، أو اضغط «تحديث yt-dlp» وسيتجاوزه فوراً.', 403);
+        if (($res['code'] !== 0 || trim($res['out']) === '') && $isYt) {
+            $sets = self::getSettings();
+            $vidId = self::extractYoutubeId($url);
+            if ($vidId && !empty($sets['usePublicFallback'])) {
+                $fallback = self::fallbackYoutubeInspect($vidId, $url);
+                if ($fallback !== null) return $fallback;
             }
-            Response::error('تعذر قراءة الرابط: ' . mb_substr($errText ?: 'تأكد أن الفيديو عام وليس خاصاً.', 0, 240), 422);
+            $errText = trim($res['err']);
+            if (stripos($errText, 'not a bot') !== false || stripos($errText, 'Sign in to confirm') !== false) {
+                Response::error('يوتيوب حظر IP سيرفر Codespaces مؤقتاً — الحل: شغّل start-windows.bat على جهازك (بدون كوكيز) أو أضف cookies.txt مرة واحدة من زر «⚙️ إعدادات يوتيوب».', 403);
+            }
+            Response::error('تعذر قراءة رابط يوتيوب: ' . mb_substr($errText, 0, 220), 422);
+        }
+
+        if ($res['code'] !== 0 || trim($res['out']) === '') {
+            Response::error('تعذر قراءة الرابط: ' . mb_substr(trim($res['err']) ?: 'تأكد أن الفيديو عام.', 0, 220), 422);
         }
 
         $info = json_decode($res['out'], true);
-        if (!is_array($info)) {
-            Response::error('استجابة غير متوقعة من محرك التحليل.', 500);
-        }
-        if (isset($info['entries'][0]) && is_array($info['entries'][0])) {
-            $info = $info['entries'][0];
-        }
+        if (!is_array($info)) Response::error('استجابة غير متوقعة من محرك التحليل.', 500);
+        if (isset($info['entries'][0]) && is_array($info['entries'][0])) $info = $info['entries'][0];
 
         $duration = (float)($info['duration'] ?? 0);
         $formats = is_array($info['formats'] ?? null) ? $info['formats'] : [];
@@ -336,18 +557,14 @@ class MediaService
             if ($vcodec === 'none' && $acodec !== 'none') {
                 $sz = (int)($f['filesize'] ?? $f['filesize_approx'] ?? 0);
                 $abr = (float)($f['abr'] ?? $f['tbr'] ?? 0);
-                if ($sz === 0 && $duration > 0 && $abr > 0) {
-                    $sz = (int)(($abr * 1000 / 8) * $duration);
-                }
+                if ($sz === 0 && $duration > 0 && $abr > 0) $sz = (int)(($abr * 1000 / 8) * $duration);
                 if ($abr >= $bestAudioAbr || $bestAudioSize === 0) {
                     $bestAudioAbr = $abr > 0 ? $abr : 128.0;
                     $bestAudioSize = $sz;
                 }
             }
         }
-        if ($bestAudioSize === 0 && $duration > 0) {
-            $bestAudioSize = (int)((128000 / 8) * $duration);
-        }
+        if ($bestAudioSize === 0 && $duration > 0) $bestAudioSize = (int)((128000 / 8) * $duration);
 
         $byHeight = [];
         foreach ($formats as $f) {
@@ -364,9 +581,7 @@ class MediaService
             $vbr = (float)($f['vbr'] ?? $f['tbr'] ?? 0);
             $isExact = !empty($f['filesize']);
 
-            if ($sz === 0 && $duration > 0 && $vbr > 0) {
-                $sz = (int)(($vbr * 1000 / 8) * $duration);
-            }
+            if ($sz === 0 && $duration > 0 && $vbr > 0) $sz = (int)(($vbr * 1000 / 8) * $duration);
             $totalBytes = $hasAudio ? $sz : ($sz > 0 ? ($sz + $bestAudioSize) : 0);
             $score = ($ext === 'mp4' ? 30 : 0) + (str_starts_with($vcodec, 'avc') ? 20 : 0) + ($hasAudio ? 15 : 0) + ($fps >= 50 ? 5 : 0);
 
@@ -388,22 +603,13 @@ class MediaService
         krsort($byHeight);
 
         $videoOptions = [];
-        foreach ($byHeight as $opt) {
-            unset($opt['_score']);
-            $videoOptions[] = $opt;
-        }
+        foreach ($byHeight as $opt) { unset($opt['_score']); $videoOptions[] = $opt; }
         if (!$videoOptions && !empty($info['url'])) {
             $sz = (int)($info['filesize'] ?? $info['filesize_approx'] ?? 0);
             $videoOptions[] = [
-                'formatId' => 'best',
-                'height' => (int)($info['height'] ?? 720),
-                'label' => 'أفضل جودة متاحة',
-                'fps' => (int)round((float)($info['fps'] ?? 30)),
-                'ext' => 'mp4',
-                'hasAudio' => true,
-                'sizeBytes' => $sz,
-                'sizeMB' => $sz > 0 ? round($sz / (1024 * 1024), 1) : null,
-                'sizeExact' => !empty($info['filesize']),
+                'formatId' => 'best', 'height' => (int)($info['height'] ?? 720), 'label' => 'أفضل جودة متاحة',
+                'fps' => (int)round((float)($info['fps'] ?? 30)), 'ext' => 'mp4', 'hasAudio' => true,
+                'sizeBytes' => $sz, 'sizeMB' => $sz > 0 ? round($sz / (1024 * 1024), 1) : null, 'sizeExact' => !empty($info['filesize']),
             ];
         }
 
@@ -417,11 +623,7 @@ class MediaService
         ];
 
         $subtitles = [];
-        $langNames = [
-            'ar' => 'العربية', 'en' => 'الإنجليزية', 'fr' => 'الفرنسية',
-            'tr' => 'التركية', 'es' => 'الإسبانية', 'de' => 'الألمانية',
-            'ur' => 'الأردية', 'id' => 'الإندونيسية', 'ru' => 'الروسية',
-        ];
+        $langNames = ['ar' => 'العربية', 'en' => 'الإنجليزية', 'fr' => 'الفرنسية', 'tr' => 'التركية', 'es' => 'الإسبانية', 'de' => 'الألمانية', 'ur' => 'الأردية', 'id' => 'الإندونيسية'];
         $seenLang = [];
         foreach (['subtitles' => false, 'automatic_captions' => true] as $key => $isAuto) {
             if (!is_array($info[$key] ?? null)) continue;
@@ -431,8 +633,7 @@ class MediaService
                 $shortCode = explode('-', $lc)[0];
                 if ($isAuto && !isset($langNames[$shortCode])) continue;
                 $seenLang[$lc] = true;
-                $label = ($langNames[$shortCode] ?? strtoupper($lc)) . ($isAuto ? ' (ترجمة تلقائية)' : ' (رسمية ✓)');
-                $subtitles[] = ['lang' => $lc, 'label' => $label, 'auto' => $isAuto];
+                $subtitles[] = ['lang' => $lc, 'label' => ($langNames[$shortCode] ?? strtoupper($lc)) . ($isAuto ? ' (تلقائية)' : ' (رسمية ✓)'), 'auto' => $isAuto];
                 if (count($subtitles) >= 16) break 2;
             }
         }
@@ -444,11 +645,7 @@ class MediaService
         $chapters = [];
         foreach (array_slice((array)($info['chapters'] ?? []), 0, 25) as $ch) {
             if (!is_array($ch)) continue;
-            $chapters[] = [
-                'title' => (string)($ch['title'] ?? ''),
-                'start' => (int)round((float)($ch['start_time'] ?? 0)),
-                'end' => (int)round((float)($ch['end_time'] ?? 0)),
-            ];
+            $chapters[] = ['title' => (string)($ch['title'] ?? ''), 'start' => (int)round((float)($ch['start_time'] ?? 0)), 'end' => (int)round((float)($ch['end_time'] ?? 0))];
         }
 
         return [
@@ -486,7 +683,8 @@ class MediaService
     {
         self::cleanupOldFiles();
         $ytdlp = self::findBin('yt-dlp');
-        if (!$ytdlp) Response::error('أداة yt-dlp غير مثبتة.', 500);
+        $ffmpeg = self::findBin('ffmpeg');
+        $sets = self::getSettings();
 
         $mode = (string)($d['mode'] ?? 'video');
         $dir = self::storageDir();
@@ -494,171 +692,180 @@ class MediaService
         $logFile = $dir . '/jobs/' . $jobId . '.log';
         $metaFile = $dir . '/jobs/' . $jobId . '.json';
         $doneFlag = $dir . '/jobs/' . $jobId . '.done';
-        $ffmpeg = self::findBin('ffmpeg');
-        $sets = self::getSettings();
+
+        $directVideoUrl = trim((string)($d['directVideoUrl'] ?? ''));
+        $directAudioUrl = trim((string)($d['directAudioUrl'] ?? ''));
+        $directSubUrl = trim((string)($d['directSubUrl'] ?? ''));
+
+        $title = trim((string)($d['title'] ?? 'sahb-media'));
+        $safeTitle = trim(mb_substr(preg_replace('/[\\\\\/:*?"<>|\r\n]+/', ' ', $title) ?: 'sahb-media', 0, 90));
+
+        if ($mode === 'subtitle' && $directSubUrl !== '') {
+            $ext = in_array(($d['subFormat'] ?? 'srt'), ['srt', 'vtt'], true) ? (string)$d['subFormat'] : 'vtt';
+            $outSub = $dir . '/downloads/' . $jobId . '.' . $ext;
+            file_put_contents($metaFile, json_encode(['id' => $jobId, 'title' => $safeTitle, 'mode' => 'subtitle', 'ext' => $ext, 'createdAt' => time()], JSON_UNESCAPED_UNICODE));
+            $cmd = 'curl -fsSL -L ' . escapeshellarg($directSubUrl) . ' -o ' . escapeshellarg($outSub);
+            exec('(' . $cmd . ' > ' . escapeshellarg($logFile) . ' 2>&1; echo $? > ' . escapeshellarg($doneFlag) . ') > /dev/null 2>&1 &');
+            return ['ok' => true, 'jobId' => $jobId];
+        }
+
+        if (($directVideoUrl !== '' || $directAudioUrl !== '') && $ffmpeg && ($mode === 'video' || $mode === 'audio' || $mode === 'gif')) {
+            $audioBoostDb = max(0, min(12, (int)($d['audioBoostDb'] ?? 0)));
+            $speed = (float)($d['speed'] ?? 1.0);
+            if ($speed < 0.75 || $speed > 1.75) $speed = 1.0;
+            $muteVideo = !empty($d['muteVideo']);
+            $startTime = trim((string)($d['startTime'] ?? ''));
+            $endTime = trim((string)($d['endTime'] ?? ''));
+            $trimFlags = '';
+            if (preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', $startTime)) $trimFlags .= ' -ss ' . escapeshellarg($startTime);
+            if (preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', $endTime)) $trimFlags .= ' -to ' . escapeshellarg($endTime);
+
+            $af = [];
+            if ($audioBoostDb > 0) $af[] = 'volume=' . $audioBoostDb . 'dB';
+            if (abs($speed - 1.0) > 0.01) $af[] = 'atempo=' . number_format($speed, 2, '.', '');
+            $afFlag = $af ? (' -af ' . escapeshellarg(implode(',', $af))) : '';
+
+            if ($mode === 'audio') {
+                $audioFormat = in_array(($d['audioFormat'] ?? 'mp3'), ['mp3', 'm4a', 'wav'], true) ? (string)$d['audioFormat'] : 'mp3';
+                $bitrate = in_array((int)($d['audioBitrate'] ?? 192), [128, 192, 320], true) ? (int)$d['audioBitrate'] : 192;
+                $outFile = $dir . '/downloads/' . $jobId . '.' . $audioFormat;
+                file_put_contents($metaFile, json_encode(['id' => $jobId, 'title' => $safeTitle, 'mode' => 'audio', 'ext' => $audioFormat, 'createdAt' => time()], JSON_UNESCAPED_UNICODE));
+                $src = $directAudioUrl !== '' ? $directAudioUrl : $directVideoUrl;
+                $codecFlags = $audioFormat === 'mp3' ? ('-vn -b:a ' . $bitrate . 'k') : ($audioFormat === 'wav' ? '-vn' : '-vn -c:a aac -b:a ' . $bitrate . 'k');
+                $cmd = escapeshellcmd($ffmpeg) . ' -y' . $trimFlags . ' -i ' . escapeshellarg($src) . ' ' . $codecFlags . $afFlag . ' ' . escapeshellarg($outFile);
+            } elseif ($mode === 'gif') {
+                $outFile = $dir . '/downloads/' . $jobId . '.gif';
+                file_put_contents($metaFile, json_encode(['id' => $jobId, 'title' => $safeTitle, 'mode' => 'gif', 'ext' => 'gif', 'createdAt' => time()], JSON_UNESCAPED_UNICODE));
+                $gifTrim = $trimFlags !== '' ? $trimFlags : ' -ss 00:00 -t 6';
+                $cmd = escapeshellcmd($ffmpeg) . ' -y' . $gifTrim . ' -i ' . escapeshellarg($directVideoUrl) . ' -vf "fps=12,scale=480:-1:flags=lanczos" ' . escapeshellarg($outFile);
+            } else {
+                $outFile = $dir . '/downloads/' . $jobId . '.mp4';
+                file_put_contents($metaFile, json_encode(['id' => $jobId, 'title' => $safeTitle, 'mode' => 'video', 'ext' => 'mp4', 'createdAt' => time()], JSON_UNESCAPED_UNICODE));
+                if ($directAudioUrl !== '' && !$muteVideo) {
+                    $aCodec = $afFlag !== '' ? ('-c:a aac -b:a 192k' . $afFlag) : '-c:a aac';
+                    $cmd = escapeshellcmd($ffmpeg) . ' -y' . $trimFlags . ' -i ' . escapeshellarg($directVideoUrl) . $trimFlags . ' -i ' . escapeshellarg($directAudioUrl) . ' -c:v copy ' . $aCodec . ' -movflags +faststart ' . escapeshellarg($outFile);
+                } else {
+                    $audioFlag = $muteVideo ? ' -an' : ($afFlag !== '' ? (' -c:a aac' . $afFlag) : ' -c:a copy');
+                    $cmd = escapeshellcmd($ffmpeg) . ' -y' . $trimFlags . ' -i ' . escapeshellarg($directVideoUrl) . ' -c:v copy' . $audioFlag . ' -movflags +faststart ' . escapeshellarg($outFile);
+                }
+            }
+            $bg = '(echo "[download] 50.0%" > ' . escapeshellarg($logFile) . '; ' . $cmd . ' >> ' . escapeshellarg($logFile) . ' 2>&1; echo $? > ' . escapeshellarg($doneFlag) . ') > /dev/null 2>&1 &';
+            exec($bg);
+            return ['ok' => true, 'jobId' => $jobId];
+        }
+
+        if (!$ytdlp) Response::error('أداة yt-dlp غير مثبتة.', 500);
 
         if ($mode === 'batch') {
             $urls = array_values(array_filter(array_map('trim', (array)($d['urls'] ?? [])), static fn(string $u): bool => (bool)preg_match('#^https?://#i', $u)));
-            if (!$urls) Response::error('اختر رابطاً واحداً على الأقل للتحميل الجماعي.', 422);
+            if (!$urls) Response::error('اختر رابطاً واحداً على الأقل.', 422);
             $urls = array_slice($urls, 0, 25);
 
             $batchType = ($d['batchType'] ?? 'video') === 'audio' ? 'audio' : 'video';
             $height = (int)($d['height'] ?? 720);
-            $batchTitle = preg_replace('/[\\\\\/:*?"<>|\r\n]+/', ' ', trim((string)($d['title'] ?? 'sahb-playlist'))) ?: 'sahb-playlist';
+            $batchTitle = trim(mb_substr(preg_replace('/[\\\\\/:*?"<>|\r\n]+/', ' ', trim((string)($d['title'] ?? 'sahb-playlist'))) ?: 'sahb-playlist', 0, 80));
             $workDir = $dir . '/downloads/' . $jobId . '_pack';
             mkdir($workDir, 0775, true);
             $zipOut = $dir . '/downloads/' . $jobId . '.zip';
 
-            file_put_contents($metaFile, json_encode([
-                'id' => $jobId,
-                'title' => trim(mb_substr($batchTitle, 0, 80)),
-                'mode' => 'batch',
-                'ext' => 'zip',
-                'totalItems' => count($urls),
-                'createdAt' => time(),
-            ], JSON_UNESCAPED_UNICODE));
-
+            file_put_contents($metaFile, json_encode(['id' => $jobId, 'title' => $batchTitle, 'mode' => 'batch', 'ext' => 'zip', 'createdAt' => time()], JSON_UNESCAPED_UNICODE));
             $urlsFile = $dir . '/jobs/' . $jobId . '.urls';
             file_put_contents($urlsFile, implode("\n", $urls) . "\n");
 
-            $args = self::buildArgsForClient($urls[0], 'android_vr,tv_embedded', false);
-            $args[] = '--newline';
-            $args[] = '--progress';
-            $args[] = '-a';
-            $args[] = $urlsFile;
-            $args[] = '-o';
-            $args[] = $workDir . '/%(autonumber)02d - %(title).60s.%(ext)s';
-            if ($ffmpeg) {
-                $args[] = '--ffmpeg-location';
-                $args[] = dirname($ffmpeg);
-            }
+            $args = self::buildArgs($urls[0], 'default', false);
+            $args[] = '--ignore-errors'; $args[] = '--newline'; $args[] = '--progress';
+            $args[] = '-a'; $args[] = $urlsFile;
+            $args[] = '-o'; $args[] = $workDir . '/%(autonumber)02d - %(title).60s.%(ext)s';
+            if ($ffmpeg) { $args[] = '--ffmpeg-location'; $args[] = dirname($ffmpeg); }
             if ($batchType === 'audio') {
-                $args[] = '-f';
-                $args[] = 'bestaudio/best';
-                $args[] = '-x';
-                $args[] = '--audio-format';
-                $args[] = 'mp3';
-                $args[] = '--audio-quality';
-                $args[] = '192K';
-                if (!empty($sets['embedMeta'])) {
-                    $args[] = '--embed-thumbnail';
-                    $args[] = '--add-metadata';
-                }
+                $args[] = '-f'; $args[] = 'bestaudio/best'; $args[] = '-x';
+                $args[] = '--audio-format'; $args[] = 'mp3'; $args[] = '--audio-quality'; $args[] = '192K';
             } else {
-                $args[] = '-f';
-                $args[] = 'bestvideo[height<=' . $height . '][ext=mp4]+bestaudio[ext=m4a]/best[height<=' . $height . ']/best';
-                $args[] = '--merge-output-format';
-                $args[] = 'mp4';
+                $args[] = '-f'; $args[] = 'bestvideo[height<=' . $height . '][ext=mp4]+bestaudio[ext=m4a]/best[height<=' . $height . ']/best';
+                $args[] = '--merge-output-format'; $args[] = 'mp4';
             }
 
             $dlCmd = escapeshellcmd($ytdlp) . ' ' . implode(' ', array_map('escapeshellarg', $args));
             $zipCmd = class_exists('ZipArchive')
                 ? ('php -r ' . escapeshellarg('$z=new ZipArchive();if($z->open($argv[1],ZipArchive::CREATE|ZipArchive::OVERWRITE)!==true)exit(2);foreach(glob($argv[2]."/*") as $f){if(is_file($f))$z->addFile($f,basename($f));}$z->close();') . ' ' . escapeshellarg($zipOut) . ' ' . escapeshellarg($workDir))
                 : ('(cd ' . escapeshellarg($workDir) . ' && zip -q -r ' . escapeshellarg($zipOut) . ' .)');
-            $bgCmd = '(' . $dlCmd . ' > ' . escapeshellarg($logFile) . ' 2>&1; '
-                . 'echo "[Packaging] Creating ZIP..." >> ' . escapeshellarg($logFile) . '; '
-                . $zipCmd . ' >> ' . escapeshellarg($logFile) . ' 2>&1; EC=$?; rm -rf ' . escapeshellarg($workDir) . '; echo $EC > ' . escapeshellarg($doneFlag) . ') > /dev/null 2>&1 &';
-            exec($bgCmd);
+            exec('(' . $dlCmd . ' > ' . escapeshellarg($logFile) . ' 2>&1; echo "[Packaging]" >> ' . escapeshellarg($logFile) . '; ' . $zipCmd . ' >> ' . escapeshellarg($logFile) . ' 2>&1; EC=$?; rm -rf ' . escapeshellarg($workDir) . '; echo $EC > ' . escapeshellarg($doneFlag) . ') > /dev/null 2>&1 &');
             return ['ok' => true, 'jobId' => $jobId];
         }
 
         $url = self::validateUrl((string)($d['url'] ?? ''));
-        $title = trim((string)($d['title'] ?? 'sahb-media'));
-        $safeTitle = trim(mb_substr(preg_replace('/[\\\\\/:*?"<>|\r\n]+/', ' ', $title) ?: 'sahb-media', 0, 90));
         $outTpl = $dir . '/downloads/' . $jobId . '.%(ext)s';
 
         if ($mode === 'thumbnail') {
             $thumbUrl = trim((string)($d['thumbnail'] ?? ''));
-            if ($thumbUrl === '') Response::error('لا توجد صورة مصغرة لهذا الرابط.', 422);
+            if ($thumbUrl === '') Response::error('لا توجد صورة مصغرة.', 422);
             $outImg = $dir . '/downloads/' . $jobId . '.jpg';
             file_put_contents($metaFile, json_encode(['id' => $jobId, 'title' => $safeTitle . ' - cover', 'mode' => 'thumbnail', 'ext' => 'jpg', 'createdAt' => time()], JSON_UNESCAPED_UNICODE));
-            $cmd = 'curl -fsSL -L ' . escapeshellarg($thumbUrl) . ' -o ' . escapeshellarg($outImg);
-            exec('(' . $cmd . ' > ' . escapeshellarg($logFile) . ' 2>&1; echo $? > ' . escapeshellarg($doneFlag) . ') > /dev/null 2>&1 &');
+            exec('(curl -fsSL -L ' . escapeshellarg($thumbUrl) . ' -o ' . escapeshellarg($outImg) . ' > ' . escapeshellarg($logFile) . ' 2>&1; echo $? > ' . escapeshellarg($doneFlag) . ') > /dev/null 2>&1 &');
             return ['ok' => true, 'jobId' => $jobId];
         }
 
-        $preferredClient = self::isYoutubeUrl($url) ? (string)($d['clientUsed'] ?? 'android_vr,tv_embedded') : null;
-        if ($preferredClient === 'default') $preferredClient = null;
-        $args = self::buildArgsForClient($url, $preferredClient, false);
-        $args[] = '--newline';
-        $args[] = '--progress';
-        $args[] = '-o';
-        $args[] = $outTpl;
-        if ($ffmpeg) {
-            $args[] = '--ffmpeg-location';
-            $args[] = dirname($ffmpeg);
-        }
+        $preferredClient = self::isYoutubeUrl($url) ? (string)($d['clientUsed'] ?? 'default') : null;
+        $args = self::buildArgs($url, $preferredClient, false);
+        $args[] = '--newline'; $args[] = '--progress'; $args[] = '-o'; $args[] = $outTpl;
+        if ($ffmpeg) { $args[] = '--ffmpeg-location'; $args[] = dirname($ffmpeg); }
+
+        $audioBoostDb = max(0, min(12, (int)($d['audioBoostDb'] ?? 0)));
+        $speed = (float)($d['speed'] ?? 1.0);
+        if ($speed < 0.75 || $speed > 1.75) $speed = 1.0;
+        $muteVideo = !empty($d['muteVideo']);
 
         $extHint = 'mp4';
-
         if ($mode === 'subtitle') {
             $subLang = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)($d['subLang'] ?? 'ar')) ?: 'ar';
             $subFmt = in_array(($d['subFormat'] ?? 'srt'), ['srt', 'vtt'], true) ? (string)$d['subFormat'] : 'srt';
             $extHint = $subFmt;
-            $args[] = '--skip-download';
-            $args[] = '--write-sub';
-            $args[] = '--write-auto-sub';
-            $args[] = '--sub-lang';
-            $args[] = $subLang;
-            $args[] = '--convert-subs';
-            $args[] = $subFmt;
+            $args[] = '--skip-download'; $args[] = '--write-sub'; $args[] = '--write-auto-sub';
+            $args[] = '--sub-lang'; $args[] = $subLang; $args[] = '--convert-subs'; $args[] = $subFmt;
         } elseif ($mode === 'audio') {
             $audioFormat = in_array(($d['audioFormat'] ?? 'mp3'), ['mp3', 'm4a', 'wav'], true) ? (string)$d['audioFormat'] : 'mp3';
             $audioBitrate = in_array((int)($d['audioBitrate'] ?? 192), [128, 192, 320], true) ? (int)$d['audioBitrate'] : 192;
             $extHint = $audioFormat;
-            $args[] = '-f';
-            $args[] = 'bestaudio/best';
-            $args[] = '-x';
-            $args[] = '--audio-format';
-            $args[] = $audioFormat;
+            $args[] = '-f'; $args[] = 'bestaudio/best'; $args[] = '-x';
+            $args[] = '--audio-format'; $args[] = $audioFormat;
             if ($audioFormat === 'mp3') {
-                $args[] = '--audio-quality';
-                $args[] = $audioBitrate . 'K';
-                if (!empty($sets['embedMeta'])) {
-                    $args[] = '--embed-thumbnail';
-                    $args[] = '--add-metadata';
-                }
+                $args[] = '--audio-quality'; $args[] = $audioBitrate . 'K';
+                if (!empty($sets['embedMeta'])) { $args[] = '--embed-thumbnail'; $args[] = '--add-metadata'; }
             }
+            $af = [];
+            if ($audioBoostDb > 0) $af[] = 'volume=' . $audioBoostDb . 'dB';
+            if (abs($speed - 1.0) > 0.01) $af[] = 'atempo=' . number_format($speed, 2, '.', '');
+            if ($af) { $args[] = '--postprocessor-args'; $args[] = 'ExtractAudio:-af ' . implode(',', $af); }
         } elseif ($mode === 'gif') {
             $extHint = 'gif';
-            $startTime = preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', trim((string)($d['startTime'] ?? ''))) ? trim((string)$d['startTime']) : '00:00';
-            $endTime = preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', trim((string)($d['endTime'] ?? ''))) ? trim((string)$d['endTime']) : '00:06';
-            $args[] = '-f';
-            $args[] = 'bestvideo[height<=480]/best[height<=480]/best';
-            $args[] = '--download-sections';
-            $args[] = '*' . $startTime . '-' . $endTime;
-            $args[] = '--force-keyframes-at-cuts';
-            $args[] = '--recode-video';
-            $args[] = 'gif';
+            $st = preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', trim((string)($d['startTime'] ?? ''))) ? trim((string)$d['startTime']) : '00:00';
+            $en = preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', trim((string)($d['endTime'] ?? ''))) ? trim((string)$d['endTime']) : '00:06';
+            $args[] = '-f'; $args[] = 'bestvideo[height<=480]/best[height<=480]/best';
+            $args[] = '--download-sections'; $args[] = '*' . $st . '-' . $en;
+            $args[] = '--force-keyframes-at-cuts'; $args[] = '--recode-video'; $args[] = 'gif';
         } else {
             $height = (int)($d['height'] ?? 720);
             $formatId = preg_replace('/[^a-zA-Z0-9_+-]/', '', (string)($d['formatId'] ?? ''));
             $whatsappReady = !empty($d['whatsappReady']);
             $embedSubLang = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)($d['embedSubLang'] ?? ''));
 
-            if ($whatsappReady) {
-                $args[] = '-f';
-                $args[] = 'bestvideo[height<=720][vcodec^=avc]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best';
+            if ($muteVideo) {
+                $args[] = '-f'; $args[] = 'bestvideo[height<=' . $height . '][ext=mp4]/bestvideo[height<=' . $height . ']/best';
+                $args[] = '--postprocessor-args'; $args[] = 'Merger:-an';
+            } elseif ($whatsappReady) {
+                $args[] = '-f'; $args[] = 'bestvideo[height<=720][vcodec^=avc]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best';
             } elseif ($formatId !== '' && $formatId !== 'best') {
-                $args[] = '-f';
-                $args[] = $formatId . '+bestaudio[ext=m4a]/' . $formatId . '+bestaudio/' . $formatId . '/bestvideo[height<=' . $height . ']+bestaudio/best[height<=' . $height . ']/best';
+                $args[] = '-f'; $args[] = $formatId . '+bestaudio[ext=m4a]/' . $formatId . '+bestaudio/' . $formatId . '/bestvideo[height<=' . $height . ']+bestaudio/best[height<=' . $height . ']/best';
             } else {
-                $args[] = '-f';
-                $args[] = 'bestvideo[height<=' . $height . '][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=' . $height . ']+bestaudio/best[height<=' . $height . ']/best';
+                $args[] = '-f'; $args[] = 'bestvideo[height<=' . $height . '][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=' . $height . ']+bestaudio/best[height<=' . $height . ']/best';
             }
-            $args[] = '--merge-output-format';
-            $args[] = 'mp4';
+            $args[] = '--merge-output-format'; $args[] = 'mp4';
 
             if ($embedSubLang !== '') {
-                $args[] = '--write-sub';
-                $args[] = '--write-auto-sub';
-                $args[] = '--sub-lang';
-                $args[] = $embedSubLang;
-                $args[] = '--embed-subs';
+                $args[] = '--write-sub'; $args[] = '--write-auto-sub';
+                $args[] = '--sub-lang'; $args[] = $embedSubLang; $args[] = '--embed-subs';
             }
-            if (!empty($sets['embedMeta'])) {
-                $args[] = '--add-metadata';
-            }
+            if (!empty($sets['embedMeta'])) $args[] = '--add-metadata';
         }
 
         $startTime = trim((string)($d['startTime'] ?? ''));
@@ -666,25 +873,14 @@ class MediaService
         if ($mode !== 'gif' && $mode !== 'subtitle' && ($startTime !== '' || $endTime !== '')) {
             $s = preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', $startTime) ? $startTime : '00:00';
             $e = preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', $endTime) ? $endTime : 'inf';
-            $args[] = '--download-sections';
-            $args[] = '*' . $s . '-' . $e;
-            $args[] = '--force-keyframes-at-cuts';
+            $args[] = '--download-sections'; $args[] = '*' . $s . '-' . $e; $args[] = '--force-keyframes-at-cuts';
         }
 
         $args[] = $url;
-
-        file_put_contents($metaFile, json_encode([
-            'id' => $jobId,
-            'title' => $safeTitle,
-            'mode' => $mode,
-            'ext' => $extHint,
-            'createdAt' => time(),
-        ], JSON_UNESCAPED_UNICODE));
+        file_put_contents($metaFile, json_encode(['id' => $jobId, 'title' => $safeTitle, 'mode' => $mode, 'ext' => $extHint, 'createdAt' => time()], JSON_UNESCAPED_UNICODE));
 
         $cmd = escapeshellcmd($ytdlp) . ' ' . implode(' ', array_map('escapeshellarg', $args));
-        $bgCmd = '(' . $cmd . ' > ' . escapeshellarg($logFile) . ' 2>&1; echo $? > ' . escapeshellarg($doneFlag) . ') > /dev/null 2>&1 &';
-        exec($bgCmd);
-
+        exec('(' . $cmd . ' > ' . escapeshellarg($logFile) . ' 2>&1; echo $? > ' . escapeshellarg($doneFlag) . ') > /dev/null 2>&1 &');
         return ['ok' => true, 'jobId' => $jobId];
     }
 
@@ -696,17 +892,13 @@ class MediaService
         $logFile = $dir . '/jobs/' . $cleanId . '.log';
         $doneFlag = $dir . '/jobs/' . $cleanId . '.done';
 
-        if (!is_file($metaFile)) {
-            Response::error('مهمة التحميل غير موجودة أو انتهت صلاحيتها.', 404);
-        }
+        if (!is_file($metaFile)) Response::error('مهمة التحميل غير موجودة أو انتهت صلاحيتها.', 404);
 
         $log = is_file($logFile) ? (string)file_get_contents($logFile) : '';
         $logLines = array_filter(explode("\n", trim($log)));
         $tailLog = implode("\n", array_slice($logLines, -8));
 
-        $percent = 0.0;
-        $speed = '';
-        $eta = '';
+        $percent = 0.0; $speed = ''; $eta = '';
         $stage = '⏳ جاري الاتصال بالسيرفر وتجهيز الملف...';
 
         if (preg_match_all('/\[download\]\s+(\d+(?:\.\d+)?)%(?:\s+of\s+[^\s]+)?(?:\s+at\s+([^\s]+))?(?:\s+ETA\s+([^\s]+))?/', $log, $matches, PREG_SET_ORDER)) {
@@ -716,9 +908,9 @@ class MediaService
             $eta = (string)($last[3] ?? '');
             $stage = '⬇️ جاري التحميل...';
         }
-        if (str_contains($log, '[Merger]') || str_contains($log, '[ExtractAudio]') || str_contains($log, '[EmbedSubtitle]') || str_contains($log, 'Post-process')) {
-            $percent = max($percent, 94.0);
-            $stage = '🎬 جاري الدمج والمعالجة عبر FFmpeg...';
+        if (str_contains($log, '[Merger]') || str_contains($log, '[ExtractAudio]') || str_contains($log, '[EmbedSubtitle]') || str_contains($log, 'Post-process') || str_contains($log, 'ffmpeg version')) {
+            $percent = max($percent, 88.0);
+            $stage = '🎬 جاري المعالجة والدمج عبر FFmpeg...';
         }
         if (str_contains($log, '[Packaging]')) {
             $percent = 98.0;
@@ -731,41 +923,20 @@ class MediaService
             $files = array_values(array_filter($files, static fn(string $f): bool => !str_ends_with($f, '.part') && !str_ends_with($f, '.ytdl') && is_file($f)));
 
             if (!empty($files) && ($exitCode === 0 || filesize($files[0]) > 500)) {
-                $fPath = $files[0];
-                $sz = filesize($fPath) ?: 0;
+                $sz = filesize($files[0]) ?: 0;
                 return [
-                    'ok' => true,
-                    'status' => 'done',
-                    'percent' => 100,
+                    'ok' => true, 'status' => 'done', 'percent' => 100,
                     'stage' => '✅ تم التجهيز! جاري الحفظ على جهازك...',
                     'sizeMB' => round($sz / (1024 * 1024), 2),
-                    'downloadUrl' => '/api/files/' . $cleanId,
-                    'logTail' => $tailLog,
+                    'downloadUrl' => '/api/files/' . $cleanId, 'logTail' => $tailLog,
                 ];
             }
-
-            $errLine = 'تعذر إكمال التحميل — جرّب تحديث yt-dlp أو إضافة cookies.txt من الإعدادات.';
-            if (preg_match('/ERROR:\s*(.+)/', $log, $em)) {
-                $errLine = trim($em[1]);
-            }
-            return [
-                'ok' => false,
-                'status' => 'error',
-                'percent' => 0,
-                'error' => mb_substr($errLine, 0, 240),
-                'logTail' => $tailLog,
-            ];
+            $errLine = 'تعذر إكمال التحميل — جرّب جودة أخرى أو أضف cookies.txt.';
+            if (preg_match('/ERROR:\s*(.+)/', $log, $em)) $errLine = trim($em[1]);
+            return ['ok' => false, 'status' => 'error', 'percent' => 0, 'error' => mb_substr($errLine, 0, 240), 'logTail' => $tailLog];
         }
 
-        return [
-            'ok' => true,
-            'status' => 'running',
-            'percent' => round($percent, 1),
-            'speed' => $speed,
-            'eta' => $eta,
-            'stage' => $stage,
-            'logTail' => $tailLog,
-        ];
+        return ['ok' => true, 'status' => 'running', 'percent' => round($percent, 1), 'speed' => $speed, 'eta' => $eta, 'stage' => $stage, 'logTail' => $tailLog];
     }
 
     public static function streamJobFile(string $jobId): never
@@ -776,9 +947,7 @@ class MediaService
         $files = glob($dir . '/downloads/' . $cleanId . '.*') ?: [];
         $files = array_values(array_filter($files, static fn(string $f): bool => !str_ends_with($f, '.part') && !str_ends_with($f, '.ytdl') && is_file($f)));
 
-        if (empty($files) || !is_file($files[0])) {
-            Response::error('الملف غير موجود أو تم تنظيفه.', 404);
-        }
+        if (empty($files) || !is_file($files[0])) Response::error('الملف غير موجود أو تم تنظيفه.', 404);
 
         $filePath = $files[0];
         $ext = pathinfo($filePath, PATHINFO_EXTENSION) ?: 'mp4';
@@ -787,26 +956,15 @@ class MediaService
         $downloadName = $baseTitle . '.' . $ext;
 
         $mimeMap = [
-            'mp4' => 'video/mp4',
-            'webm' => 'video/webm',
-            'mkv' => 'video/x-matroska',
-            'mp3' => 'audio/mpeg',
-            'm4a' => 'audio/mp4',
-            'wav' => 'audio/wav',
-            'srt' => 'application/x-subrip',
-            'vtt' => 'text/vtt; charset=utf-8',
-            'jpg' => 'image/jpeg',
-            'webp' => 'image/webp',
-            'gif' => 'image/gif',
-            'zip' => 'application/zip',
+            'mp4' => 'video/mp4', 'webm' => 'video/webm', 'mkv' => 'video/x-matroska',
+            'mp3' => 'audio/mpeg', 'm4a' => 'audio/mp4', 'wav' => 'audio/wav',
+            'srt' => 'application/x-subrip', 'vtt' => 'text/vtt; charset=utf-8',
+            'jpg' => 'image/jpeg', 'webp' => 'image/webp', 'gif' => 'image/gif', 'zip' => 'application/zip',
         ];
-        $mime = $mimeMap[strtolower($ext)] ?? 'application/octet-stream';
-
-        header('Content-Type: ' . $mime);
+        header('Content-Type: ' . ($mimeMap[strtolower($ext)] ?? 'application/octet-stream'));
         header('Content-Length: ' . (string)filesize($filePath));
         header("Content-Disposition: attachment; filename=\"sahb.$ext\"; filename*=UTF-8''" . rawurlencode($downloadName));
         header('Cache-Control: no-store');
-
         if (ob_get_level() > 0) ob_end_clean();
         readfile($filePath);
         exit;
