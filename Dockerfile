@@ -1,7 +1,8 @@
 FROM php:8.3-apache
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg python3 curl ca-certificates \
+    ffmpeg python3 curl ca-certificates libzip-dev zip unzip \
+    && docker-php-ext-install zip \
     && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
     && chmod a+rx /usr/local/bin/yt-dlp \
     && a2enmod rewrite \
