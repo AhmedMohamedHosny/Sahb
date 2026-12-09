@@ -1,7 +1,8 @@
 (() => {
   "use strict";
 
-  const HISTORY_KEY = "sahb_recent_links_v4";
+  const HISTORY_KEY = "sahb_recent_links_v5";
+  const FAV_KEY = "sahb_favorites_v1";
   const STATS_KEY = "sahb_user_stats_v1";
   const THEME_KEY = "sahb_theme_v1";
   const $ = (id) => document.getElementById(id);
@@ -12,6 +13,7 @@
   let activeTab = "video";
   let activePollTimer = null;
   let lastDownloadUrl = "";
+  let lastAttemptedUrl = "";
 
   // --- Theme ---
   function applyTheme(theme) {
@@ -22,16 +24,26 @@
   }
   applyTheme(localStorage.getItem(THEME_KEY) || "dark");
   $("btnToggleTheme").onclick = () => {
-    const cur = document.documentElement.getAttribute("data-theme");
-    applyTheme(cur === "light" ? "dark" : "light");
+    applyTheme(document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light");
   };
 
-  // --- User Stats ---
+  // --- Stats & Favorites ---
+  function getFavs() {
+    try { return JSON.parse(localStorage.getItem(FAV_KEY) || "[]"); } catch { return []; }
+  }
+  function saveFavs(list) {
+    try { localStorage.setItem(FAV_KEY, JSON.stringify(list.slice(0, 40))); } catch {}
+    $("statFavCount").textContent = String(list.length);
+    renderFavorites();
+  }
+  function isFavUrl(url) { return getFavs().some((x) => x.url === url); }
+
   function loadStats() {
     let st = { count: 0, mb: 0 };
     try { st = JSON.parse(localStorage.getItem(STATS_KEY) || "null") || st; } catch {}
     $("statDlCount").textContent = String(st.count || 0);
     $("statDlMb").textContent = Number(st.mb || 0).toFixed(1) + " MB";
+    $("statFavCount").textContent = String(getFavs().length);
     return st;
   }
   function addDownloadStat(sizeMB) {
@@ -93,7 +105,11 @@
 
   function syncUrlInputBadge() {
     const val = $("inpUrl").value.trim();
+    const isHttp = /^https?:\/\//i.test(val);
     $("btnClearInput").classList.toggle("hidden", !val);
+    $("quickOneTapBar").classList.toggle("hidden", !isHttp);
+    if (isHttp) $("qotOpenOrigLink").href = val;
+
     const plat = detectPlatform(val);
     const tag = $("detectedPlatformTag");
     document.querySelectorAll(".plat-pill").forEach((p) => p.classList.toggle("active", Boolean(plat && p.dataset.plat === plat.key)));
@@ -134,7 +150,7 @@
       const ci = h.cookiesInfo || {};
       $("cookiesStateHint").textContent = ci.present
         ? ("✅ محفوظ (" + ci.ytLines + " سطر يوتيوب) — آخر تحديث: " + new Date(ci.updatedAt).toLocaleString("ar-EG"))
-        : "لا يوجد cookies.txt حالياً — اتبع الخطوات الأربعة بالأسفل لتفعيل يوتيوب بدون قيود.";
+        : "لا يوجد cookies.txt حالياً — يعمل محرك InnerTube المباشر والجسر السحابي تلقائياً.";
 
       if (h.settings) {
         $("inpProxyUrl").value = h.settings.proxy || "";
@@ -160,7 +176,6 @@
 
     iStart.value = "";
     iEnd.value = "";
-
     if (!totalDur || totalDur < 5) {
       $("dualRangeWrap").classList.add("hidden");
       durBadge.textContent = "اكتب الوقت يدوياً إذا أردت القص";
@@ -177,10 +192,8 @@
       let s = Number(rStart.value);
       let e = Number(rEnd.value);
       if (s > e - 2) { s = Math.max(0, e - 2); rStart.value = String(s); }
-      const leftPct = (s / totalDur) * 100;
-      const rightPct = 100 - (e / totalDur) * 100;
-      fill.style.left = leftPct + "%";
-      fill.style.right = rightPct + "%";
+      fill.style.left = ((s / totalDur) * 100) + "%";
+      fill.style.right = (100 - (e / totalDur) * 100) + "%";
 
       if (s === 0 && e === totalDur) {
         durBadge.textContent = "المقطع بالكامل (" + fmtDuration(totalDur) + ")";
@@ -193,22 +206,55 @@
 
     rStart.oninput = () => refreshFill(true);
     rEnd.oninput = () => refreshFill(true);
-    iStart.onchange = () => {
-      const s = Math.max(0, Math.min(totalDur - 2, parseSec(iStart.value)));
-      rStart.value = String(s);
-      refreshFill(false);
-    };
-    iEnd.onchange = () => {
-      const e = iEnd.value.trim() ? Math.max(2, Math.min(totalDur, parseSec(iEnd.value))) : totalDur;
-      rEnd.value = String(e);
-      refreshFill(false);
-    };
+    iStart.onchange = () => { rStart.value = String(Math.max(0, Math.min(totalDur - 2, parseSec(iStart.value)))); refreshFill(false); };
+    iEnd.onchange = () => { rEnd.value = String(iEnd.value.trim() ? Math.max(2, Math.min(totalDur, parseSec(iEnd.value))) : totalDur); refreshFill(false); };
 
     $("btnQuick30s").onclick = () => { rStart.value = "0"; rEnd.value = String(Math.min(30, totalDur)); refreshFill(true); };
     $("btnQuick60s").onclick = () => { rStart.value = "0"; rEnd.value = String(Math.min(60, totalDur)); refreshFill(true); };
     $("btnResetTrim").onclick = () => { rStart.value = "0"; rEnd.value = String(totalDur); refreshFill(true); };
     refreshFill(true);
     card.classList.remove("hidden");
+  }
+
+  function renderFavorites() {
+    const grid = $("favoritesGrid");
+    const list = getFavs();
+    if (!list.length) {
+      grid.innerHTML = '<div class="empty-note">لا توجد روابط مفضلة بعد — اضغط «☆ حفظ للمفضلة» على أي فيديو.</div>';
+      return;
+    }
+    grid.innerHTML = list.map((item, idx) =>
+      '<div class="hist-item" style="justify-content:space-between;">' +
+        '<div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;cursor:pointer;" data-fav-open="' + idx + '">' +
+          (item.thumbnail ? '<img src="' + esc(item.thumbnail) + '" alt="" />' : '<div class="hist-ph">⭐</div>') +
+          '<div class="hist-info"><strong>' + esc(item.title) + '</strong><span>' + esc(item.platform) + '</span></div>' +
+        '</div>' +
+        '<div style="display:flex;gap:5px;flex-shrink:0;">' +
+          '<a class="btn-yt" href="' + esc(item.url) + '" target="_blank" rel="noopener" style="padding:6px 9px;">↗</a>' +
+          '<button type="button" class="btn-danger" data-fav-del="' + idx + '" style="padding:6px 9px;">✕</button>' +
+        '</div>' +
+      '</div>'
+    ).join("");
+
+    grid.querySelectorAll("[data-fav-open]").forEach((el) => {
+      el.onclick = () => {
+        const it = list[Number(el.dataset.favOpen)];
+        if (it?.url) {
+          $("inpUrl").value = it.url;
+          syncUrlInputBadge();
+          $("favoritesCard").classList.add("hidden");
+          handleUrlOrSearch(it.url);
+        }
+      };
+    });
+    grid.querySelectorAll("[data-fav-del]").forEach((btn) => {
+      btn.onclick = () => {
+        const cur = getFavs();
+        cur.splice(Number(btn.dataset.favDel), 1);
+        saveFavs(cur);
+        showToast("تم الحذف من المفضلة");
+      };
+    });
   }
 
   async function loadStoredFiles() {
@@ -296,6 +342,13 @@
 
     if (activeTab === "video") {
       const opts = currentMedia.videoOptions || [];
+      if (!opts.length) {
+        grid.innerHTML =
+          '<div class="empty-note">' +
+            'التحميل المباشر مقيّد مؤقتاً من يوتيوب على هذا السيرفر — يمكنك فتح الفيديو على يوتيوب أو حفظ الغلاف من تبويب «✨ أدوات سريعة».' +
+          '</div>';
+        return;
+      }
       const waRef = opts.find((x) => x.height <= 720) || opts[0] || {};
       const waCard =
         '<div class="fmt-card special">' +
@@ -320,7 +373,7 @@
         '</div>'
       ).join("");
 
-      grid.innerHTML = opts.length ? (cards + waCard) : '<div class="empty-note">لا توجد صيغ فيديو — جرّب تبويب الصوت 🎵</div>';
+      grid.innerHTML = cards + waCard;
 
       $("btnDlWhatsapp")?.addEventListener("click", () => {
         startDownload({
@@ -345,6 +398,10 @@
       });
     } else if (activeTab === "audio") {
       const opts = currentMedia.audioOptions || [];
+      if (!opts.length) {
+        grid.innerHTML = '<div class="empty-note">لا توجد صيغ صوتية متاحة حالياً — أضف cookies.txt في الإعدادات لتفعيل التحميل من يوتيوب.</div>';
+        return;
+      }
       grid.innerHTML = opts.map((o, idx) =>
         '<div class="fmt-card">' +
           '<div class="fmt-meta">' +
@@ -409,23 +466,26 @@
     } else if (activeTab === "extras") {
       const firstVid = (currentMedia.videoOptions || []).find((x) => x.height <= 480) || (currentMedia.videoOptions || [])[0] || {};
       const firstAud = (currentMedia.audioOptions || [])[0] || {};
+      const hasStreams = (currentMedia.videoOptions || []).length > 0 || (currentMedia.audioOptions || []).length > 0;
       grid.innerHTML =
-        '<div class="fmt-card special">' +
-          '<div class="fmt-meta"><strong>🔔 صنع نغمة رنين (30 ثانية MP3)</strong><div class="fmt-tags"><span class="tag-ext">MP3</span><span class="tag-size">تبدأ من وقت «من» بالأعلى</span></div></div>' +
-          '<button type="button" class="btn-dl audio" id="btnDlRingtone">⬇ نغمة 30ث</button>' +
-        '</div>' +
         '<div class="fmt-card">' +
-          '<div class="fmt-meta"><strong>🖼️ صورة الغلاف بأعلى دقة (Thumbnail HD)</strong><div class="fmt-tags"><span class="tag-ext">JPG</span></div></div>' +
+          '<div class="fmt-meta"><strong>🖼️ صورة الغلاف بأعلى دقة (Thumbnail HD)</strong><div class="fmt-tags"><span class="tag-ext">JPG</span><span class="tag-size">تعمل دائماً</span></div></div>' +
           '<button type="button" class="btn-dl" id="btnDlThumb">⬇ حفظ الغلاف</button>' +
         '</div>' +
-        '<div class="fmt-card">' +
-          '<div class="fmt-meta"><strong>🎞️ تحويل جزء من الفيديو إلى GIF متحرك</strong><div class="fmt-tags"><span class="tag-ext">GIF</span><span class="tag-size">افتراضي 6 ثوانٍ</span></div></div>' +
-          '<button type="button" class="btn-dl audio" id="btnDlGif">⬇ إنشاء GIF</button>' +
-        '</div>';
+        (hasStreams ? (
+          '<div class="fmt-card special">' +
+            '<div class="fmt-meta"><strong>🔔 صنع نغمة رنين (30 ثانية MP3)</strong><div class="fmt-tags"><span class="tag-ext">MP3</span><span class="tag-size">تبدأ من وقت «من»</span></div></div>' +
+            '<button type="button" class="btn-dl audio" id="btnDlRingtone">⬇ نغمة 30ث</button>' +
+          '</div>' +
+          '<div class="fmt-card">' +
+            '<div class="fmt-meta"><strong>🎞️ تحويل جزء من الفيديو إلى GIF متحرك</strong><div class="fmt-tags"><span class="tag-ext">GIF</span><span class="tag-size">افتراضي 6 ثوانٍ</span></div></div>' +
+            '<button type="button" class="btn-dl audio" id="btnDlGif">⬇ إنشاء GIF</button>' +
+          '</div>'
+        ) : '');
 
-      $("btnDlRingtone").onclick = () => startDownload({ ...getFxPayload(), url: currentMedia.url, title: currentMedia.title, mode: "ringtone", audioBitrate: 192, directAudioUrl: firstAud.directAudioUrl || "", clientUsed: currentClientUsed });
       $("btnDlThumb").onclick = () => startDownload({ customFilename: $("inpCustomName")?.value.trim() || "", url: currentMedia.url, title: currentMedia.title, mode: "thumbnail", thumbnail: currentMedia.thumbnail });
-      $("btnDlGif").onclick = () => startDownload({ customFilename: $("inpCustomName")?.value.trim() || "", url: currentMedia.url, title: currentMedia.title, mode: "gif", directVideoUrl: firstVid.directVideoUrl || "", clientUsed: currentClientUsed });
+      $("btnDlRingtone")?.addEventListener("click", () => startDownload({ ...getFxPayload(), url: currentMedia.url, title: currentMedia.title, mode: "ringtone", audioBitrate: 192, directAudioUrl: firstAud.directAudioUrl || "", clientUsed: currentClientUsed }));
+      $("btnDlGif")?.addEventListener("click", () => startDownload({ customFilename: $("inpCustomName")?.value.trim() || "", url: currentMedia.url, title: currentMedia.title, mode: "gif", directVideoUrl: firstVid.directVideoUrl || "", clientUsed: currentClientUsed }));
     }
   }
 
@@ -439,7 +499,8 @@
         '<input type="checkbox" class="pl-chk" data-pl-url="' + esc(e.url) + '" checked />' +
         '<span class="pl-idx">' + e.index + '</span>' +
         '<div class="pl-info"><strong>' + esc(e.title) + '</strong><span>' + (e.duration ? fmtDuration(e.duration) : '') + '</span></div>' +
-        '<button type="button" class="btn-ghost" data-pl-single="' + idx + '">تفاصيل</button>' +
+        '<a class="btn-yt" href="' + esc(e.url) + '" target="_blank" rel="noopener" style="padding:5px 8px;">↗</a>' +
+        '<button type="button" class="btn-ghost" data-pl-single="' + idx + '" style="padding:5px 9px;">تفاصيل</button>' +
       '</label>'
     ).join("");
     listEl.querySelectorAll("[data-pl-single]").forEach((btn) => {
@@ -458,6 +519,7 @@
     $("inspectLoaderTxt").textContent = "🔍 جاري البحث في يوتيوب عن «" + query + "»...";
     $("inspectLoader").classList.remove("hidden");
     $("searchResultsCard").classList.add("hidden");
+    $("btnOpenSearchOnYoutube").href = "https://www.youtube.com/results?search_query=" + encodeURIComponent(query);
 
     try {
       const res = await api("/search", { method: "POST", body: { query } });
@@ -465,17 +527,24 @@
       $("searchResultsTitle").textContent = "🔍 نتائج البحث عن: «" + query + "» (" + items.length + ")";
       const grid = $("searchResultsGrid");
       grid.innerHTML = items.map((it, idx) =>
-        '<button type="button" class="sr-card" data-sr-idx="' + idx + '">' +
-          '<div class="sr-thumb-wrap">' +
+        '<article class="sr-card">' +
+          '<div class="sr-thumb-wrap" data-sr-pick="' + idx + '" style="cursor:pointer;">' +
             (it.thumbnail ? '<img src="' + esc(it.thumbnail) + '" alt="" loading="lazy" />' : '') +
             (it.duration ? '<span class="sr-dur">' + fmtDuration(it.duration) + '</span>' : '') +
           '</div>' +
-          '<div class="sr-body"><strong>' + esc(it.title) + '</strong><span>👤 ' + esc(it.uploader) + '</span></div>' +
-        '</button>'
+          '<div class="sr-body">' +
+            '<strong>' + esc(it.title) + '</strong>' +
+            '<span>👤 ' + esc(it.uploader) + '</span>' +
+          '</div>' +
+          '<div class="sr-actions-row">' +
+            '<button type="button" class="btn-dl" data-sr-pick="' + idx + '">⬇ تحليل وتحميل</button>' +
+            '<a class="btn-yt" href="' + esc(it.url) + '" target="_blank" rel="noopener">▶️ يوتيوب ↗</a>' +
+          '</div>' +
+        '</article>'
       ).join("");
-      grid.querySelectorAll("[data-sr-idx]").forEach((card) => {
-        card.onclick = () => {
-          const chosen = items[Number(card.dataset.srIdx)];
+      grid.querySelectorAll("[data-sr-pick]").forEach((el) => {
+        el.onclick = () => {
+          const chosen = items[Number(el.dataset.srPick)];
           if (chosen?.url) {
             $("inpUrl").value = chosen.url;
             syncUrlInputBadge();
@@ -485,8 +554,22 @@
         };
       });
       $("searchResultsCard").classList.remove("hidden");
-    } catch (err) { showToast(err.message, true); }
-    finally { btn.disabled = false; btn.textContent = "تحليل / بحث 🔍"; $("inspectLoader").classList.add("hidden"); }
+      $("searchResultsCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (err) {
+      showToast(err.message, true);
+      $("searchResultsTitle").textContent = "🔍 تعذر جلب النتائج داخلياً — افتح البحث على يوتيوب مباشرة";
+      $("searchResultsGrid").innerHTML =
+        '<div class="empty-note"><a class="btn-yt" href="https://www.youtube.com/results?search_query=' + encodeURIComponent(query) + '" target="_blank" rel="noopener">▶️ افتح البحث «' + esc(query) + '» على يوتيوب ↗</a></div>';
+      $("searchResultsCard").classList.remove("hidden");
+    } finally {
+      btn.disabled = false; btn.textContent = "تحليل / بحث 🔍";
+      $("inspectLoader").classList.add("hidden");
+    }
+  }
+
+  function syncFavBtnText() {
+    if (!currentMedia) return;
+    $("btnFavCurrentMedia").textContent = isFavUrl(currentMedia.url) ? "⭐ في المفضلة" : "☆ حفظ للمفضلة";
   }
 
   async function handleUrlOrSearch(rawInput, forceSingle = false) {
@@ -494,9 +577,10 @@
     if (!val) { showToast("اكتب اسم فيديو أو الصق رابطاً أولاً", true); return; }
     if (!/^https?:\/\//i.test(val)) return runYoutubeSearch(val);
 
+    lastAttemptedUrl = val;
     const btn = $("btnInspect");
     btn.disabled = true; btn.textContent = "⏳ جاري التحليل...";
-    $("inspectLoaderTxt").textContent = "⚡ جاري التحليل وحساب أحجام كل الجودات...";
+    $("inspectLoaderTxt").textContent = "⚡ جاري التحليل عبر محرك السحب متعدد الطبقات...";
     $("inspectLoader").classList.remove("hidden");
     $("resultCard").classList.add("hidden");
     $("playlistCard").classList.add("hidden");
@@ -511,14 +595,25 @@
       currentClientUsed = res.clientUsed || "default";
       saveToHistory(currentMedia);
 
+      // إظهار شريط التقييد مع زر فتح يوتيوب إذا رجعت الطبقة الاحتياطية فقط
+      const isRestricted = Boolean(res.restricted);
+      $("restrictedBanner").classList.toggle("hidden", !isRestricted);
+      if (isRestricted) {
+        $("restrictedText").textContent = res.restrictedMessage || "هذا الفيديو مقيّد مؤقتاً من السيرفر السحابي.";
+        $("btnRestrictedOpenYt").href = currentMedia.url;
+      }
+
       $("mediaThumb").src = currentMedia.thumbnail || "";
       $("thumbBox").classList.toggle("hidden", !currentMedia.thumbnail);
       $("btnPreviewVideo").classList.toggle("hidden", !currentMedia.videoId);
       $("mediaPlatform").textContent = currentMedia.platform || "Media";
-      $("mediaDuration").textContent = currentMedia.duration > 0 ? ("⏱ " + fmtDuration(currentMedia.duration)) : "مباشر";
+      $("mediaDuration").textContent = currentMedia.duration > 0 ? ("⏱ " + fmtDuration(currentMedia.duration)) : "مباشر / غير محدد";
       $("mediaTitle").textContent = currentMedia.title;
       $("mediaUploader").textContent = currentMedia.uploader ? ("👤 " + currentMedia.uploader) : "";
       $("inpCustomName").value = currentMedia.title;
+      $("btnOpenOriginalSource").href = currentMedia.url;
+      $("btnOpenOriginalSource").textContent = /youtube\.com|youtu\.be/i.test(currentMedia.url) ? "▶️ فتح على يوتيوب ↗" : "🌐 فتح الرابط الأصلي ↗";
+      syncFavBtnText();
 
       setupVisualTrimmer(currentMedia.duration || 0);
 
@@ -526,13 +621,13 @@
       const subs = currentMedia.subtitles || [];
       subSel.innerHTML = '<option value="">💬 بدون دمج ترجمة</option>' +
         subs.map((s) => '<option value="' + esc(s.lang) + '">💬 دمج: ' + esc(s.label) + '</option>').join("");
-      $("embedSubWrap").classList.toggle("hidden", !subs.length || currentClientUsed.includes("bridge"));
+      $("embedSubWrap").classList.toggle("hidden", !subs.length || currentClientUsed.includes("bridge") || currentClientUsed.includes("innertube"));
 
       const chWrap = $("chaptersBar");
       const chs = currentMedia.chapters || [];
       if (chs.length) {
         chWrap.classList.remove("hidden");
-        chWrap.innerHTML = '<span class="muted">📑 الفصول (اضغط لقص الفصل):</span>' +
+        chWrap.innerHTML = '<span class="muted">📑 الفصول:</span>' +
           chs.map((c, idx) => '<button type="button" class="ch-chip" data-ch-idx="' + idx + '">' + esc(c.title) + ' (' + fmtDuration(c.start) + ')</button>').join("");
         chWrap.querySelectorAll("[data-ch-idx]").forEach((b) => {
           b.onclick = () => {
@@ -547,16 +642,23 @@
         });
       } else { chWrap.classList.add("hidden"); }
 
-      activeTab = (currentMedia.videoOptions && currentMedia.videoOptions.length) ? "video" : "audio";
+      activeTab = isRestricted ? "extras" : ((currentMedia.videoOptions && currentMedia.videoOptions.length) ? "video" : "audio");
       document.querySelectorAll("[data-mtab]").forEach((b) => b.classList.toggle("active", b.dataset.mtab === activeTab));
       renderSingleOptions();
       $("resultCard").classList.remove("hidden");
-    } catch (err) { showToast(err.message, true); }
-    finally { btn.disabled = false; btn.textContent = "تحليل / بحث 🔍"; $("inspectLoader").classList.add("hidden"); }
+      $("resultCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false; btn.textContent = "تحليل / بحث 🔍";
+      $("inspectLoader").classList.add("hidden");
+    }
   }
 
   async function startDownload(payload) {
     clearInterval(activePollTimer);
+    if (payload.url) lastAttemptedUrl = payload.url;
+
     const startTime = $("inpTrimStart")?.value.trim() || "";
     const endTime = $("inpTrimEnd")?.value.trim() || "";
     if (payload.mode !== "batch" && (startTime || endTime)) {
@@ -573,6 +675,7 @@
     $("progLogPre").textContent = "";
     $("manualSaveBtn").classList.add("hidden");
     $("btnShowQrTransfer").classList.add("hidden");
+    $("progOpenYtFallback").classList.add("hidden");
     pBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
 
     try {
@@ -604,6 +707,10 @@
           } else if (st.status === "error") {
             clearInterval(activePollTimer);
             $("progStage").textContent = "❌ " + (st.error || "فشل التحميل");
+            if (lastAttemptedUrl) {
+              $("progOpenYtFallback").href = lastAttemptedUrl;
+              $("progOpenYtFallback").classList.remove("hidden");
+            }
             showToast(st.error || "تعذر إكمال التحميل", true);
           }
         } catch (pollErr) {
@@ -614,16 +721,84 @@
       }, 900);
     } catch (err) {
       $("progStage").textContent = "❌ " + err.message;
+      if (lastAttemptedUrl) {
+        $("progOpenYtFallback").href = lastAttemptedUrl;
+        $("progOpenYtFallback").classList.remove("hidden");
+      }
       showToast(err.message, true);
     }
   }
 
-  // Events
+  // --- Quick One-Tap Download Buttons ---
+  document.querySelectorAll("[data-qot]").forEach((btn) => {
+    btn.onclick = () => {
+      const url = $("inpUrl").value.trim();
+      if (!/^https?:\/\//i.test(url)) { showToast("الصق رابطاً أولاً", true); return; }
+      const kind = btn.dataset.qot;
+      if (kind === "mp3_192") {
+        startDownload({ url, mode: "audio", audioFormat: "mp3", audioBitrate: 192 });
+      } else if (kind === "whatsapp") {
+        startDownload({ url, mode: "video", whatsappReady: true });
+      } else {
+        startDownload({ url, mode: "video", height: 720 });
+      }
+    };
+  });
+
+  // --- Mobile Bottom Navigation ---
+  document.querySelectorAll("[data-mnav]").forEach((btn) => {
+    btn.onclick = () => {
+      const tab = btn.dataset.mnav;
+      document.querySelectorAll("[data-mnav]").forEach((b) => b.classList.toggle("active", b === btn));
+      if (tab === "home") {
+        $("favoritesCard").classList.add("hidden");
+        $("batchCard").classList.add("hidden");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      } else if (tab === "favs") {
+        renderFavorites();
+        $("favoritesCard").classList.remove("hidden");
+        $("favoritesCard").scrollIntoView({ behavior: "smooth", block: "start" });
+      } else if (tab === "batch") {
+        $("batchCard").classList.remove("hidden");
+        $("batchCard").scrollIntoView({ behavior: "smooth", block: "start" });
+      } else if (tab === "files") {
+        loadStoredFiles().then(() => {
+          if ($("storedFilesBox").classList.contains("hidden")) showToast("لا توجد ملفات محفوظة على السيرفر حالياً");
+          else $("storedFilesBox").scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+      } else if (tab === "settings") {
+        $("ytTestResultBox").classList.add("hidden");
+        $("cookiesModal").classList.remove("hidden");
+      }
+    };
+  });
+
+  // General Events
   $("inspectForm").addEventListener("submit", (e) => { e.preventDefault(); handleUrlOrSearch($("inpUrl").value); });
   $("btnPasteUrl").addEventListener("click", async () => {
     try { const txt = await navigator.clipboard.readText(); if (txt) { $("inpUrl").value = txt.trim(); syncUrlInputBadge(); handleUrlOrSearch(txt.trim()); } }
     catch { showToast("استخدم Ctrl+V للصق الرابط"); $("inpUrl").focus(); }
   });
+  $("btnFavCurrentMedia").onclick = () => {
+    if (!currentMedia) return;
+    let list = getFavs();
+    if (isFavUrl(currentMedia.url)) {
+      list = list.filter((x) => x.url !== currentMedia.url);
+      saveFavs(list);
+      showToast("تمت الإزالة من المفضلة");
+    } else {
+      list.unshift({ url: currentMedia.url, title: currentMedia.title, platform: currentMedia.platform, thumbnail: currentMedia.thumbnail || "", duration: currentMedia.duration || 0 });
+      saveFavs(list);
+      showToast("⭐ تم الحفظ في المفضلة ✓");
+    }
+    syncFavBtnText();
+  };
+  $("btnToggleFavsTop").onclick = () => { renderFavorites(); $("favoritesCard").classList.toggle("hidden"); };
+  $("btnCloseFavsCard").onclick = () => $("favoritesCard").classList.add("hidden");
+  $("btnToggleBatchBox").onclick = () => $("batchCard").classList.toggle("hidden");
+  $("btnCloseBatchCard").onclick = () => $("batchCard").classList.add("hidden");
+  $("btnRestrictedAddCookies").onclick = () => { $("ytTestResultBox").classList.add("hidden"); $("cookiesModal").classList.remove("hidden"); };
+
   $("btnPreviewVideo").onclick = () => {
     if (!currentMedia?.videoId) return;
     $("previewIframe").src = "https://www.youtube.com/embed/" + encodeURIComponent(currentMedia.videoId) + "?autoplay=1";
@@ -655,7 +830,6 @@
     startDownload({ mode: "batch", urls, title: currentPlaylist?.title || "sahb-playlist", batchType: $("selPlType").value, height: Number($("selPlQuality").value) || 720 });
   };
 
-  $("btnToggleBatchBox").onclick = () => $("batchCard").classList.toggle("hidden");
   $("btnStartBatchUrls").onclick = () => {
     const urls = $("inpBatchUrls").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     if (!urls.length) { showToast("الصق رابطاً واحداً في كل سطر أولاً", true); return; }
@@ -724,5 +898,6 @@
   loadStats();
   loadHealth();
   renderHistory();
+  renderFavorites();
   loadStoredFiles();
 })();

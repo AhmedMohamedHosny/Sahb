@@ -1,0 +1,19 @@
+{
+  "name": "سَحب Pro — محمّل الفيديو والصوت",
+  "short_name": "سَحب Pro",
+  "description": "تحميل الفيديو والصوت وقوائم التشغيل من يوتيوب وفيسبوك وتيك توك وأكثر من 1000 منصة",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070d12",
+  "theme_color": "#0b1714",
+  "dir": "rtl",
+  "lang": "ar",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

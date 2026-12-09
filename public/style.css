@@ -395,3 +395,131 @@ select option { background: var(--bg); color: var(--text); }
   z-index: 150;
 }
 .toast.err { background: var(--danger); color: #fff; }
+
+
+/* ================= V5 MOBILE-FIRST UX & YOUTUBE DIRECT ACTIONS ================= */
+.btn-yt {
+  border-radius: 11px;
+  padding: 8px 13px;
+  font-family: inherit;
+  font-weight: 800;
+  font-size: 0.82rem;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #f87171;
+  transition: transform 0.14s ease, background 0.15s ease;
+}
+[data-theme="light"] .btn-yt { color: #dc2626; }
+.btn-yt:hover { background: rgba(239, 68, 68, 0.25); }
+.btn-yt:active { transform: scale(0.96); }
+
+.url-bar-btns { display: flex; gap: 8px; }
+.quick-onetap-bar {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--card-2);
+  border: 1px dashed rgba(16, 185, 129, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.quick-onetap-btns { display: flex; gap: 7px; flex-wrap: wrap; justify-content: center; }
+.qot-btn {
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  text-decoration: none;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--accent);
+}
+.qot-btn.audio { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.14); color: var(--gold); }
+.qot-btn.yt { border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.14); color: #f87171; }
+[data-theme="light"] .qot-btn.yt { color: #dc2626; }
+
+.media-quick-links { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 4px; }
+.restricted-banner {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(245, 158, 11, 0.13);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--text);
+  font-size: 0.85rem;
+  line-height: 1.65;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.restricted-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.sr-actions-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  padding: 0 10px 10px;
+}
+.sr-card { cursor: default !important; }
+
+.mobile-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .desktop-only { display: none !important; }
+  .shell { padding: 4px 10px calc(92px + env(safe-area-inset-bottom, 0px)); gap: 12px; }
+  .card { padding: 15px 13px; border-radius: 18px; }
+  .hero-card h1 { font-size: 1.18rem; }
+  .url-bar { flex-direction: column; }
+  .url-bar-btns { display: grid; grid-template-columns: auto 1fr; gap: 8px; width: 100%; }
+  .btn-primary, .btn-ghost, .btn-dl, .btn-yt { min-height: 42px; }
+  .thumb-box { width: 100%; }
+  .formats-grid { grid-template-columns: 1fr; }
+  .search-grid { grid-template-columns: 1fr; }
+  .hist-grid { grid-template-columns: 1fr; }
+  .toast { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); width: min(92vw, 380px); text-align: center; }
+
+  .mobile-bottom-nav {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 95;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 2px;
+    padding: 6px 6px calc(8px + env(safe-area-inset-bottom, 0px));
+    background: var(--card);
+    border-top: 1px solid var(--border);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow: 0 -8px 26px rgba(0, 0, 0, 0.3);
+  }
+  .mnav-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 5px 2px;
+    border-radius: 12px;
+    cursor: pointer;
+  }
+  .mnav-btn span { font-size: 1.15rem; line-height: 1.1; }
+  .mnav-btn small { font-size: 0.68rem; font-weight: 700; }
+  .mnav-btn.active { background: rgba(16, 185, 129, 0.15); color: var(--accent); }
+}

@@ -57,9 +57,7 @@ class MediaService
         $ytCount = 0;
         foreach ($lines as $ln) {
             $t = trim($ln);
-            if ($t !== '' && !str_starts_with($t, '#') && stripos($t, 'youtube.com') !== false) {
-                $ytCount++;
-            }
+            if ($t !== '' && !str_starts_with($t, '#') && stripos($t, 'youtube.com') !== false) $ytCount++;
         }
         return ['present' => true, 'ytLines' => $ytCount, 'updatedAt' => (int)filemtime($p) * 1000];
     }
@@ -130,38 +128,49 @@ class MediaService
     public static function testYoutubeConnection(): array
     {
         $testUrl = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
-        $ytdlp = self::findBin('yt-dlp');
         $cInfo = self::cookiesInfo();
 
-        if ($ytdlp) {
-            $args = array_merge(self::buildArgs($testUrl, 'default', false), ['--get-title', $testUrl]);
-            $res = self::runCmd($ytdlp, $args);
-            if ($res['code'] === 0 && trim($res['out']) !== '') {
-                return [
-                    'ok' => true,
-                    'mode' => $cInfo['present'] ? 'cookies' : 'direct',
-                    'message' => $cInfo['present']
-                        ? '✅ ممتاز! ملف cookies.txt شغال 100% ويوتيوب يرد بدون أي قيود (اختبار: ' . trim($res['out']) . ')'
-                        : '✅ يوتيوب يعمل مباشرة بدون قيود على هذا السيرفر (اختبار: ' . trim($res['out']) . ')',
-                ];
-            }
-            $err = trim($res['err']);
-            // اختبار الجسر السحابي البديل
-            $fb = self::fallbackYoutubeInspect('jNQXAC9IVRw', $testUrl);
-            if ($fb !== null) {
-                return [
-                    'ok' => true,
-                    'mode' => 'cloud_bridge',
-                    'message' => '⚡ IP السيرفر السحابي مقيّد في yt-dlp لكن الجسر السحابي البديل يعمل الآن! لإلغاء التقييد تماماً أضف cookies.txt.',
-                ];
-            }
+        // 1) فحص InnerTube المباشر أولاً (الأسرع وبدون كوكيز)
+        $it = self::innerTubeInspect('jNQXAC9IVRw', $testUrl);
+        if ($it !== null) {
             return [
-                'ok' => false,
-                'mode' => 'blocked',
-                'message' => '❌ يوتيوب يطلب cookies.txt صالحة من متصفحك بسبب IP السيرفر السحابي. السبب: ' . mb_substr($err, 0, 160),
+                'ok' => true,
+                'mode' => $it['clientUsed'],
+                'message' => '✅ ممتاز! عميل يوتيوب المباشر (' . $it['clientUsed'] . ') يعمل بدون قيود! (اختبار: ' . $it['media']['title'] . ')',
             ];
         }
-        return ['ok' => false, 'mode' => 'missing', 'message' => '❌ أداة yt-dlp غير مثبتة.'];
+
+        // 2) فحص yt-dlp
+        $ytdlp = self::findBin('yt-dlp');
+        if ($ytdlp) {
+            foreach (['android_vr', 'tv_simply', 'default'] as $cl) {
+                $args = array_merge(self::buildArgs($testUrl, $cl, false), ['--get-title', $testUrl]);
+                $res = self::runCmd($ytdlp, $args);
+                if ($res['code'] === 0 && trim($res['out']) !== '') {
+                    return [
+                        'ok' => true,
+                        'mode' => $cInfo['present'] ? 'cookies' : $cl,
+                        'message' => '✅ يوتيوب يعمل بنجاح عبر ' . ($cInfo['present'] ? 'cookies.txt' : $cl) . ' (اختبار: ' . trim($res['out']) . ')',
+                    ];
+                }
+            }
+        }
+
+        // 3) فحص الجسر السحابي
+        $fb = self::fallbackYoutubeInspect('jNQXAC9IVRw', $testUrl);
+        if ($fb !== null) {
+            return [
+                'ok' => true,
+                'mode' => $fb['clientUsed'],
+                'message' => '⚡ الجسر السحابي البديل يعمل الآن بدون كوكيز! (لأقصى سرعة وجودة 4K أضف cookies.txt).',
+            ];
+        }
+
+        return [
+            'ok' => false,
+            'mode' => 'blocked',
+            'message' => '❌ سيرفر الاستضافة الحالي محظور تماماً من يوتيوب — الحل الأكيد: ارفع cookies.txt بالأسفل أو شغّل start-windows.bat على جهازك المنزلي.',
+        ];
     }
 
     public static function updateYtDlp(): array
@@ -322,10 +331,169 @@ class MediaService
         return is_array($j) ? $j : null;
     }
 
-    // جسر سحابي ثنائي الطبقات (Piped + Invidious) لتجاوز حظر IP السحابي بدون كوكيز
+    // الطبقة 1 (جديد v5): عميل YouTube InnerTube مباشر من PHP (ANDROID_VR / TV_EMBEDDED / IOS)
+    private static function innerTubeInspect(string $videoId, string $origUrl): ?array
+    {
+        $clients = [
+            [
+                'label' => 'innertube_vr',
+                'ua' => 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+                'context' => [
+                    'client' => [
+                        'clientName' => 'ANDROID_VR',
+                        'clientVersion' => '1.60.19',
+                        'deviceMake' => 'Oculus',
+                        'deviceModel' => 'Quest 3',
+                        'osName' => 'Android',
+                        'osVersion' => '12L',
+                        'hl' => 'ar',
+                        'gl' => 'EG',
+                    ],
+                ],
+            ],
+            [
+                'label' => 'innertube_tv',
+                'ua' => 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+                'context' => [
+                    'client' => [
+                        'clientName' => 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+                        'clientVersion' => '2.0',
+                        'hl' => 'ar',
+                        'gl' => 'EG',
+                    ],
+                    'thirdParty' => ['embedUrl' => 'https://www.youtube.com/'],
+                ],
+            ],
+            [
+                'label' => 'innertube_ios',
+                'ua' => 'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)',
+                'context' => [
+                    'client' => [
+                        'clientName' => 'IOS',
+                        'clientVersion' => '19.45.4',
+                        'deviceMake' => 'Apple',
+                        'deviceModel' => 'iPhone16,2',
+                        'osName' => 'iPhone',
+                        'osVersion' => '18.1.0.22B83',
+                        'hl' => 'ar',
+                        'gl' => 'EG',
+                    ],
+                ],
+            ],
+        ];
+
+        foreach ($clients as $cl) {
+            $body = json_encode([
+                'videoId' => $videoId,
+                'context' => $cl['context'],
+                'contentCheckOk' => true,
+                'racyCheckOk' => true,
+            ], JSON_UNESCAPED_SLASHES);
+
+            $ctx = stream_context_create([
+                'http' => [
+                    'method' => 'POST',
+                    'timeout' => 7,
+                    'header' => "Content-Type: application/json\r\nUser-Agent: " . $cl['ua'] . "\r\nOrigin: https://www.youtube.com\r\n",
+                    'content' => $body,
+                    'ignore_errors' => true,
+                ],
+                'ssl' => ['verify_peer' => false, 'verify_peer_name' => false],
+            ]);
+
+            $raw = @file_get_contents('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', false, $ctx);
+            if (!is_string($raw) || $raw === '') continue;
+            $json = json_decode($raw, true);
+            if (!is_array($json)) continue;
+
+            if ((string)($json['playabilityStatus']['status'] ?? '') !== 'OK') continue;
+            $sd = $json['streamingData'] ?? null;
+            if (!is_array($sd)) continue;
+
+            $vd = is_array($json['videoDetails'] ?? null) ? $json['videoDetails'] : [];
+            $duration = (int)($vd['lengthSeconds'] ?? 0);
+            $allFormats = array_merge((array)($sd['formats'] ?? []), (array)($sd['adaptiveFormats'] ?? []));
+
+            $bestAudioUrl = '';
+            $bestAudioSize = 0;
+            $bestAudioBitrate = 128000;
+            foreach ($allFormats as $f) {
+                $mime = (string)($f['mimeType'] ?? '');
+                $u = (string)($f['url'] ?? '');
+                if ($u === '' || stripos($mime, 'audio/') !== 0) continue;
+                $br = (int)($f['bitrate'] ?? 128000);
+                if ($bestAudioUrl === '' || ($br >= $bestAudioBitrate && stripos($mime, 'mp4') !== false)) {
+                    $bestAudioUrl = $u;
+                    $bestAudioBitrate = $br;
+                    $bestAudioSize = (int)($f['contentLength'] ?? 0);
+                }
+            }
+            if ($bestAudioSize <= 0 && $duration > 0) $bestAudioSize = (int)(($bestAudioBitrate / 8) * $duration);
+
+            $byHeight = [];
+            foreach ($allFormats as $f) {
+                $mime = (string)($f['mimeType'] ?? '');
+                $u = (string)($f['url'] ?? '');
+                $h = (int)($f['height'] ?? 0);
+                if ($u === '' || $h < 144 || stripos($mime, 'video/') !== 0) continue;
+                $hasAudio = stripos($mime, 'mp4a') !== false || isset($f['audioQuality']);
+                $isMp4 = stripos($mime, 'video/mp4') === 0;
+                $sz = (int)($f['contentLength'] ?? 0);
+                if ($sz <= 0 && $duration > 0 && !empty($f['bitrate'])) $sz = (int)(((int)$f['bitrate'] / 8) * $duration);
+                $total = $hasAudio ? $sz : ($sz > 0 ? ($sz + $bestAudioSize) : 0);
+                $score = ($isMp4 ? 30 : 0) + ($hasAudio ? 20 : 0);
+                if (!isset($byHeight[$h]) || $score > $byHeight[$h]['_s']) {
+                    $byHeight[$h] = [
+                        '_s' => $score, 'formatId' => 'direct',
+                        'directVideoUrl' => $u, 'directAudioUrl' => $hasAudio ? '' : $bestAudioUrl,
+                        'height' => $h, 'label' => self::qualityLabel($h), 'fps' => (int)($f['fps'] ?? 30),
+                        'ext' => 'mp4', 'hasAudio' => $hasAudio, 'sizeBytes' => $total,
+                        'sizeMB' => $total > 0 ? round($total / (1024 * 1024), 1) : null,
+                        'sizeExact' => !empty($f['contentLength']) && $hasAudio,
+                    ];
+                }
+            }
+
+            if (empty($byHeight) && $bestAudioUrl === '') continue;
+            krsort($byHeight);
+            $videoOptions = [];
+            foreach ($byHeight as $o) { unset($o['_s']); $videoOptions[] = $o; }
+
+            $calcMB = static fn(int $kbps): ?float => $duration > 0 ? round((($kbps * 1000 / 8) * $duration) / (1024 * 1024), 1) : null;
+            $audioOptions = [
+                ['key' => 'mp3_320', 'format' => 'mp3', 'bitrate' => 320, 'label' => 'MP3 — 320 kbps (أعلى نقاء)', 'sizeMB' => $calcMB(320), 'directAudioUrl' => $bestAudioUrl],
+                ['key' => 'mp3_192', 'format' => 'mp3', 'bitrate' => 192, 'label' => 'MP3 — 192 kbps (ممتاز)', 'sizeMB' => $calcMB(192), 'directAudioUrl' => $bestAudioUrl],
+                ['key' => 'mp3_128', 'format' => 'mp3', 'bitrate' => 128, 'label' => 'MP3 — 128 kbps (خفيف)', 'sizeMB' => $calcMB(128), 'directAudioUrl' => $bestAudioUrl],
+                ['key' => 'm4a_best', 'format' => 'm4a', 'bitrate' => (int)round($bestAudioBitrate / 1000), 'label' => 'M4A — الصوت الأصلي', 'sizeMB' => $bestAudioSize > 0 ? round($bestAudioSize / (1024 * 1024), 1) : $calcMB(128), 'directAudioUrl' => $bestAudioUrl],
+            ];
+
+            $subtitles = [];
+            $tracks = (array)($json['captions']['playerCaptionsTracklistRenderer']['captionTracks'] ?? []);
+            foreach (array_slice($tracks, 0, 12) as $tr) {
+                if (empty($tr['languageCode']) || empty($tr['baseUrl'])) continue;
+                $name = (string)($tr['name']['simpleText'] ?? $tr['name']['runs'][0]['text'] ?? $tr['languageCode']);
+                $subtitles[] = ['lang' => (string)$tr['languageCode'], 'label' => $name, 'auto' => (($tr['kind'] ?? '') === 'asr'), 'directSubUrl' => (string)$tr['baseUrl'] . '&fmt=vtt'];
+            }
+
+            return [
+                'ok' => true, 'type' => 'single', 'clientUsed' => $cl['label'],
+                'media' => [
+                    'url' => $origUrl, 'videoId' => $videoId,
+                    'title' => (string)($vd['title'] ?? 'فيديو يوتيوب'),
+                    'uploader' => (string)($vd['author'] ?? ''),
+                    'platform' => 'YouTube Direct ⚡',
+                    'thumbnail' => 'https://i.ytimg.com/vi/' . $videoId . '/hqdefault.jpg',
+                    'duration' => $duration, 'viewCount' => (int)($vd['viewCount'] ?? 0),
+                    'videoOptions' => $videoOptions, 'audioOptions' => $audioOptions,
+                    'subtitles' => $subtitles, 'chapters' => [],
+                ],
+            ];
+        }
+        return null;
+    }
+
     private static function fallbackYoutubeInspect(string $videoId, string $origUrl): ?array
     {
-        // الطبقة 1: Piped Mirrors
         $pipedMirrors = [
             'https://api.piped.private.coffee',
             'https://pipedapi.kavin.rocks',
@@ -375,19 +543,6 @@ class MediaService
                 ['key' => 'mp3_128', 'format' => 'mp3', 'bitrate' => 128, 'label' => 'MP3 — 128 kbps (خفيف)', 'sizeMB' => $calcMB(128), 'directAudioUrl' => $bestAudioUrl],
                 ['key' => 'm4a_best', 'format' => 'm4a', 'bitrate' => 128, 'label' => 'M4A — الصوت الأصلي', 'sizeMB' => $bestAudioSize > 0 ? round($bestAudioSize / (1024 * 1024), 1) : $calcMB(128), 'directAudioUrl' => $bestAudioUrl],
             ];
-
-            $subtitles = [];
-            foreach (array_slice((array)($data['subtitles'] ?? []), 0, 14) as $sub) {
-                if (empty($sub['code']) || empty($sub['url'])) continue;
-                $subtitles[] = ['lang' => (string)$sub['code'], 'label' => (string)($sub['name'] ?? $sub['code']) . (!empty($sub['autoGenerated']) ? ' (تلقائية)' : ' (رسمية ✓)'), 'auto' => !empty($sub['autoGenerated']), 'directSubUrl' => (string)$sub['url']];
-            }
-
-            $chapters = [];
-            foreach (array_slice((array)($data['chapters'] ?? []), 0, 25) as $idx => $ch) {
-                $nextStart = isset($data['chapters'][$idx + 1]['start']) ? (int)$data['chapters'][$idx + 1]['start'] : $duration;
-                $chapters[] = ['title' => (string)($ch['title'] ?? ''), 'start' => (int)($ch['start'] ?? 0), 'end' => $nextStart];
-            }
-
             return [
                 'ok' => true, 'type' => 'single', 'clientUsed' => 'piped_bridge',
                 'media' => [
@@ -396,43 +551,28 @@ class MediaService
                     'thumbnail' => (string)($data['thumbnailUrl'] ?? ('https://i.ytimg.com/vi/' . $videoId . '/hqdefault.jpg')),
                     'duration' => $duration, 'viewCount' => (int)($data['views'] ?? 0),
                     'videoOptions' => $videoOptions, 'audioOptions' => $audioOptions,
-                    'subtitles' => $subtitles, 'chapters' => $chapters,
+                    'subtitles' => [], 'chapters' => [],
                 ],
             ];
         }
 
-        // الطبقة 2: Invidious Mirrors
-        $invMirrors = [
-            'https://inv.nadeko.net',
-            'https://invidious.nerdvpn.de',
-            'https://yewtu.be',
-        ];
-        foreach ($invMirrors as $base) {
+        foreach (['https://inv.nadeko.net', 'https://invidious.nerdvpn.de', 'https://yewtu.be'] as $base) {
             $data = self::httpGetJson($base . '/api/v1/videos/' . rawurlencode($videoId), 6);
             if (!$data || empty($data['title']) || (empty($data['formatStreams']) && empty($data['adaptiveFormats']))) continue;
 
             $duration = (int)($data['lengthSeconds'] ?? 0);
-            $bestAudioUrl = '';
-            $bestAudioSize = 0;
+            $bestAudioUrl = ''; $bestAudioSize = 0;
             foreach ((array)($data['adaptiveFormats'] ?? []) as $af) {
                 if (stripos((string)($af['type'] ?? ''), 'audio/') === 0 && !empty($af['url'])) {
                     $sz = (int)($af['clen'] ?? 0);
-                    if ($sz >= $bestAudioSize) {
-                        $bestAudioSize = $sz;
-                        $bestAudioUrl = (string)$af['url'];
-                    }
+                    if ($sz >= $bestAudioSize) { $bestAudioSize = $sz; $bestAudioUrl = (string)$af['url']; }
                 }
             }
-
             $byHeight = [];
             foreach ((array)($data['formatStreams'] ?? []) as $fs) {
                 if (empty($fs['url'])) continue;
                 $h = (int)preg_replace('/\D+/', '', (string)($fs['resolution'] ?? $fs['qualityLabel'] ?? '720')) ?: 720;
-                $byHeight[$h] = [
-                    'formatId' => 'direct', 'directVideoUrl' => (string)$fs['url'], 'directAudioUrl' => '',
-                    'height' => $h, 'label' => self::qualityLabel($h), 'fps' => (int)($fs['fps'] ?? 30),
-                    'ext' => 'mp4', 'hasAudio' => true, 'sizeBytes' => 0, 'sizeMB' => null, 'sizeExact' => false,
-                ];
+                $byHeight[$h] = ['formatId' => 'direct', 'directVideoUrl' => (string)$fs['url'], 'directAudioUrl' => '', 'height' => $h, 'label' => self::qualityLabel($h), 'fps' => (int)($fs['fps'] ?? 30), 'ext' => 'mp4', 'hasAudio' => true, 'sizeBytes' => 0, 'sizeMB' => null, 'sizeExact' => false];
             }
             foreach ((array)($data['adaptiveFormats'] ?? []) as $af) {
                 if (stripos((string)($af['type'] ?? ''), 'video/mp4') !== 0 || empty($af['url'])) continue;
@@ -440,20 +580,10 @@ class MediaService
                 if ($h < 144 || isset($byHeight[$h])) continue;
                 $sz = (int)($af['clen'] ?? 0);
                 $tot = $sz > 0 ? ($sz + $bestAudioSize) : 0;
-                $byHeight[$h] = [
-                    'formatId' => 'direct', 'directVideoUrl' => (string)$af['url'], 'directAudioUrl' => $bestAudioUrl,
-                    'height' => $h, 'label' => self::qualityLabel($h), 'fps' => (int)($af['fps'] ?? 30),
-                    'ext' => 'mp4', 'hasAudio' => false, 'sizeBytes' => $tot,
-                    'sizeMB' => $tot > 0 ? round($tot / (1024 * 1024), 1) : null, 'sizeExact' => false,
-                ];
+                $byHeight[$h] = ['formatId' => 'direct', 'directVideoUrl' => (string)$af['url'], 'directAudioUrl' => $bestAudioUrl, 'height' => $h, 'label' => self::qualityLabel($h), 'fps' => (int)($af['fps'] ?? 30), 'ext' => 'mp4', 'hasAudio' => false, 'sizeBytes' => $tot, 'sizeMB' => $tot > 0 ? round($tot / (1024 * 1024), 1) : null, 'sizeExact' => false];
             }
             krsort($byHeight);
             $calcMB = static fn(int $kbps): ?float => $duration > 0 ? round((($kbps * 1000 / 8) * $duration) / (1024 * 1024), 1) : null;
-            $audioOptions = [
-                ['key' => 'mp3_320', 'format' => 'mp3', 'bitrate' => 320, 'label' => 'MP3 — 320 kbps (أعلى نقاء)', 'sizeMB' => $calcMB(320), 'directAudioUrl' => $bestAudioUrl],
-                ['key' => 'mp3_192', 'format' => 'mp3', 'bitrate' => 192, 'label' => 'MP3 — 192 kbps (ممتاز)', 'sizeMB' => $calcMB(192), 'directAudioUrl' => $bestAudioUrl],
-                ['key' => 'mp3_128', 'format' => 'mp3', 'bitrate' => 128, 'label' => 'MP3 — 128 kbps (خفيف)', 'sizeMB' => $calcMB(128), 'directAudioUrl' => $bestAudioUrl],
-            ];
             return [
                 'ok' => true, 'type' => 'single', 'clientUsed' => 'invidious_bridge',
                 'media' => [
@@ -461,12 +591,43 @@ class MediaService
                     'uploader' => (string)($data['author'] ?? ''), 'platform' => 'YouTube (جسر بديل ⚡)',
                     'thumbnail' => 'https://i.ytimg.com/vi/' . $videoId . '/hqdefault.jpg',
                     'duration' => $duration, 'viewCount' => (int)($data['viewCount'] ?? 0),
-                    'videoOptions' => array_values($byHeight), 'audioOptions' => $audioOptions,
+                    'videoOptions' => array_values($byHeight),
+                    'audioOptions' => [
+                        ['key' => 'mp3_320', 'format' => 'mp3', 'bitrate' => 320, 'label' => 'MP3 — 320 kbps', 'sizeMB' => $calcMB(320), 'directAudioUrl' => $bestAudioUrl],
+                        ['key' => 'mp3_192', 'format' => 'mp3', 'bitrate' => 192, 'label' => 'MP3 — 192 kbps', 'sizeMB' => $calcMB(192), 'directAudioUrl' => $bestAudioUrl],
+                    ],
                     'subtitles' => [], 'chapters' => [],
                 ],
             ];
         }
         return null;
+    }
+
+    // الطبقة الأخيرة (مضمونة دائماً): إرجاع بيانات oEmbed + زر فتح على يوتيوب ومعاينة وحفظ الغلاف
+    private static function oembedRestrictedFallback(string $videoId, string $origUrl): array
+    {
+        $oe = self::httpGetJson('https://www.youtube.com/oembed?url=' . rawurlencode('https://www.youtube.com/watch?v=' . $videoId) . '&format=json', 5);
+        return [
+            'ok' => true,
+            'type' => 'single',
+            'restricted' => true,
+            'restrictedMessage' => 'يوتيوب قيّد IP السيرفر السحابي لهذا الفيديو — يمكنك فتحه مباشرة على يوتيوب أو معاينته أو حفظ الغلاف، وللتحميل المباشر ارفع cookies.txt مرة واحدة في الإعدادات.',
+            'clientUsed' => 'oembed_only',
+            'media' => [
+                'url' => $origUrl,
+                'videoId' => $videoId,
+                'title' => (string)($oe['title'] ?? 'فيديو يوتيوب'),
+                'uploader' => (string)($oe['author_name'] ?? ''),
+                'platform' => 'YouTube (مقيّد مؤقتاً)',
+                'thumbnail' => (string)($oe['thumbnail_url'] ?? ('https://i.ytimg.com/vi/' . $videoId . '/hqdefault.jpg')),
+                'duration' => 0,
+                'viewCount' => 0,
+                'videoOptions' => [],
+                'audioOptions' => [],
+                'subtitles' => [],
+                'chapters' => [],
+            ],
+        ];
     }
 
     public static function searchYoutube(string $query): array
@@ -502,7 +663,7 @@ class MediaService
                 if ($results) return ['ok' => true, 'results' => $results];
             }
         }
-        Response::error('تعذر البحث في يوتيوب حالياً — جرّب لصق رابط الفيديو مباشرة.', 503);
+        Response::error('تعذر البحث في يوتيوب حالياً — يمكنك لصق الرابط مباشرة أو فتح البحث على يوتيوب.', 503);
     }
 
     public static function fetchTranscript(array $d): array
@@ -558,9 +719,12 @@ class MediaService
         self::cleanupOldFiles();
         $url = self::validateUrl($rawUrl);
         $ytdlp = self::findBin('yt-dlp');
-        if (!$ytdlp) Response::error('أداة yt-dlp غير مثبتة — اضغط «🔄 تحديث yt-dlp» في الإعدادات.', 500);
+        $isYt = self::isYoutubeUrl($url);
+        $vidId = $isYt ? self::extractYoutubeId($url) : null;
+        $hasCookies = self::cookiesInfo()['present'];
 
-        if (!$forceSingle && self::isPlaylistUrl($url)) {
+        // 1) قائمة تشغيل
+        if (!$forceSingle && $ytdlp && self::isPlaylistUrl($url)) {
             $plArgs = array_merge(self::buildArgs($url, 'default', true), ['--flat-playlist', '-J', $url]);
             $plRes = self::runCmd($ytdlp, $plArgs);
             if ($plRes['code'] === 0 && trim($plRes['out']) !== '') {
@@ -581,29 +745,37 @@ class MediaService
             }
         }
 
-        $isYt = self::isYoutubeUrl($url);
-        $clients = $isYt ? ['default', 'tv_embedded,mweb', 'ios,android_vr'] : [null];
-        $res = ['code' => 1, 'out' => '', 'err' => ''];
-        $usedClient = 'default';
-
-        foreach ($clients as $cl) {
-            $args = array_merge(self::buildArgs($url, $cl, false), ['-J', $url]);
-            $res = self::runCmd($ytdlp, $args);
-            if ($res['code'] === 0 && trim($res['out']) !== '') { $usedClient = $cl ?: 'default'; break; }
+        // 2) ليوتيوب بدون كوكيز: نجرّب أولاً عميل InnerTube المباشر السريع (ANDROID_VR / TV / IOS)
+        if ($isYt && $vidId && !$hasCookies) {
+            $directIt = self::innerTubeInspect($vidId, $url);
+            if ($directIt !== null) return $directIt;
         }
 
-        if (($res['code'] !== 0 || trim($res['out']) === '') && $isYt) {
+        // 3) yt-dlp متعدد العملاء (يعمل لجميع المنصات + يوتيوب مع أو بدون كوكيز)
+        $res = ['code' => 1, 'out' => '', 'err' => ''];
+        $usedClient = 'default';
+        if ($ytdlp) {
+            $clients = $isYt ? ($hasCookies ? ['default', 'tv_simply', 'web_embedded,mweb'] : ['android_vr', 'tv_simply', 'web_embedded,ios', 'default']) : [null];
+            foreach ($clients as $cl) {
+                $args = array_merge(self::buildArgs($url, $cl, false), ['-J', $url]);
+                $res = self::runCmd($ytdlp, $args);
+                if ($res['code'] === 0 && trim($res['out']) !== '') { $usedClient = $cl ?: 'default'; break; }
+            }
+        }
+
+        // 4) لو يوتيوب ما استجابش عبر yt-dlp: نجرّب InnerTube (في حال الكوكيز منتهية) ثم Piped/Invidious ثم oEmbed الآمن!
+        if (($res['code'] !== 0 || trim($res['out']) === '') && $isYt && $vidId) {
+            if ($hasCookies) {
+                $directIt = self::innerTubeInspect($vidId, $url);
+                if ($directIt !== null) return $directIt;
+            }
             $sets = self::getSettings();
-            $vidId = self::extractYoutubeId($url);
-            if ($vidId && !empty($sets['usePublicFallback'])) {
+            if (!empty($sets['usePublicFallback'])) {
                 $fallback = self::fallbackYoutubeInspect($vidId, $url);
                 if ($fallback !== null) return $fallback;
             }
-            $errText = trim($res['err']);
-            if (stripos($errText, 'not a bot') !== false || stripos($errText, 'Sign in to confirm') !== false) {
-                Response::error('يوتيوب حظر IP سيرفر Codespaces — افتح «⚙️ إعدادات يوتيوب» بالأعلى وارفع cookies.txt مرة واحدة (أو شغّل start-windows.bat على جهازك المنزلي).', 403);
-            }
-            Response::error('تعذر قراءة رابط يوتيوب: ' . mb_substr($errText, 0, 220), 422);
+            // بدلاً من إظهار خطأ فاضي: نرجع بيانات oEmbed + زر فتح على يوتيوب ومعاينة وغلاف HD
+            return self::oembedRestrictedFallback($vidId, $url);
         }
 
         if ($res['code'] !== 0 || trim($res['out']) === '') {
@@ -695,7 +867,7 @@ class MediaService
         return [
             'ok' => true, 'type' => 'single', 'clientUsed' => $usedClient,
             'media' => [
-                'url' => $url, 'videoId' => $isYt ? self::extractYoutubeId($url) : null,
+                'url' => $url, 'videoId' => $vidId,
                 'title' => (string)($info['title'] ?? 'ملف ميديا'),
                 'uploader' => (string)($info['uploader'] ?? $info['channel'] ?? ''),
                 'platform' => (string)($info['extractor_key'] ?? $info['extractor'] ?? 'Web'),
@@ -739,6 +911,34 @@ class MediaService
         $customName = trim((string)($d['customFilename'] ?? ''));
         $rawTitle = $customName !== '' ? $customName : trim((string)($d['title'] ?? 'sahb-media'));
         $safeTitle = trim(mb_substr(preg_replace('/[\\\\\/:*?"<>|\r\n]+/', ' ', $rawTitle) ?: 'sahb-media', 0, 90));
+
+        // للتحميل السريع المباشر لروابط يوتيوب بدون inspect مسبق: محاولة InnerTube أولاً لو مفيش كوكيز
+        $urlRaw = trim((string)($d['url'] ?? ''));
+        if ($directVideoUrl === '' && $directAudioUrl === '' && $mode !== 'batch' && $mode !== 'thumbnail' && $mode !== 'subtitle' && self::isYoutubeUrl($urlRaw) && !self::cookiesInfo()['present']) {
+            $vidId = self::extractYoutubeId($urlRaw);
+            if ($vidId) {
+                $it = self::innerTubeInspect($vidId, $urlRaw);
+                if ($it && !empty($it['media'])) {
+                    if ($safeTitle === 'sahb-media') {
+                        $safeTitle = trim(mb_substr(preg_replace('/[\\\\\/:*?"<>|\r\n]+/', ' ', (string)$it['media']['title']) ?: 'sahb-media', 0, 90));
+                    }
+                    if ($mode === 'audio' || $mode === 'ringtone') {
+                        $directAudioUrl = (string)($it['media']['audioOptions'][0]['directAudioUrl'] ?? '');
+                    } else {
+                        $targetH = (int)($d['height'] ?? 720);
+                        $picked = null;
+                        foreach ($it['media']['videoOptions'] as $vo) {
+                            if ((int)$vo['height'] <= $targetH) { $picked = $vo; break; }
+                        }
+                        if (!$picked && !empty($it['media']['videoOptions'])) $picked = $it['media']['videoOptions'][0];
+                        if ($picked) {
+                            $directVideoUrl = (string)($picked['directVideoUrl'] ?? '');
+                            $directAudioUrl = (string)($picked['directAudioUrl'] ?? '');
+                        }
+                    }
+                }
+            }
+        }
 
         $audioBoostDb = max(0, min(12, (int)($d['audioBoostDb'] ?? 0)));
         $speed = (float)($d['speed'] ?? 1.0);
@@ -818,7 +1018,7 @@ class MediaService
             $urlsFile = $dir . '/jobs/' . $jobId . '.urls';
             file_put_contents($urlsFile, implode("\n", $urls) . "\n");
 
-            $args = self::buildArgs($urls[0], 'default', false);
+            $args = self::buildArgs($urls[0], 'android_vr', false);
             $args[] = '--ignore-errors'; $args[] = '--newline'; $args[] = '--progress';
             $args[] = '-a'; $args[] = $urlsFile;
             $args[] = '-o'; $args[] = $workDir . '/%(autonumber)02d - %(title).60s.%(ext)s';
@@ -839,7 +1039,7 @@ class MediaService
             return ['ok' => true, 'jobId' => $jobId];
         }
 
-        $url = self::validateUrl((string)($d['url'] ?? ''));
+        $url = self::validateUrl($urlRaw);
         $outTpl = $dir . '/downloads/' . $jobId . '.%(ext)s';
 
         if ($mode === 'thumbnail') {
@@ -851,7 +1051,10 @@ class MediaService
             return ['ok' => true, 'jobId' => $jobId];
         }
 
-        $preferredClient = self::isYoutubeUrl($url) ? (string)($d['clientUsed'] ?? 'default') : null;
+        $preferredClient = self::isYoutubeUrl($url) ? (string)($d['clientUsed'] ?? 'android_vr') : null;
+        if (str_contains((string)$preferredClient, 'bridge') || str_contains((string)$preferredClient, 'innertube') || $preferredClient === 'oembed_only') {
+            $preferredClient = 'android_vr';
+        }
         $args = self::buildArgs($url, $preferredClient, false);
         $args[] = '--newline'; $args[] = '--progress'; $args[] = '-o'; $args[] = $outTpl;
         if ($ffmpeg) { $args[] = '--ffmpeg-location'; $args[] = dirname($ffmpeg); }
@@ -932,9 +1135,7 @@ class MediaService
         $p = array_map('intval', explode(':', $clock));
         $sec = count($p) === 3 ? ($p[0] * 3600 + $p[1] * 60 + $p[2]) : (count($p) === 2 ? ($p[0] * 60 + $p[1]) : 0);
         $tot = $sec + $add;
-        $h = intdiv($tot, 3600);
-        $m = intdiv($tot % 3600, 60);
-        $s = $tot % 60;
+        $h = intdiv($tot, 3600); $m = intdiv($tot % 3600, 60); $s = $tot % 60;
         return $h > 0 ? sprintf('%d:%02d:%02d', $h, $m, $s) : sprintf('%02d:%02d', $m, $s);
     }
 
@@ -985,7 +1186,7 @@ class MediaService
                     'downloadUrl' => '/api/files/' . $cleanId, 'logTail' => $tailLog,
                 ];
             }
-            $errLine = 'تعذر إكمال التحميل — جرّب جودة أخرى أو أضف cookies.txt.';
+            $errLine = 'تعذر إكمال التحميل من هذا السيرفر — افتح الفيديو على يوتيوب أو أضف cookies.txt.';
             if (preg_match('/ERROR:\s*(.+)/', $log, $em)) $errLine = trim($em[1]);
             return ['ok' => false, 'status' => 'error', 'percent' => 0, 'error' => mb_substr($errLine, 0, 240), 'logTail' => $tailLog];
         }
