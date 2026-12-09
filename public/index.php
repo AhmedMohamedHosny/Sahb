@@ -20,6 +20,7 @@ $path = '/' . trim(substr($uriPath, 4), '/');
 
 try {
     if ($path === '/health' && $method === 'GET') Response::json(MediaService::health());
+    if ($path === '/test-youtube' && $method === 'POST') Response::json(MediaService::testYoutubeConnection());
     if ($path === '/update-engine' && $method === 'POST') Response::json(MediaService::updateYtDlp());
     if ($path === '/settings' && $method === 'GET') Response::json(['ok' => true, 'settings' => MediaService::getSettings()]);
     if ($path === '/settings' && $method === 'POST') Response::json(['ok' => true, 'settings' => MediaService::saveSettings(Response::body()), 'message' => 'تم حفظ إعدادات المحرك ✓']);
@@ -38,13 +39,7 @@ try {
         if ($method === 'DELETE') Response::json(MediaService::deleteStoredFile($m[1]));
     }
     if ($path === '/cookies' && $method === 'POST') {
-        $txt = trim((string)(Response::body()['cookies'] ?? ''));
-        if ($txt === '') {
-            @unlink(MediaService::cookiesPath());
-            Response::json(['ok' => true, 'saved' => false, 'message' => 'تم حذف ملف الكوكيز ✓']);
-        }
-        file_put_contents(MediaService::cookiesPath(), $txt . "\n");
-        Response::json(['ok' => true, 'saved' => true, 'message' => 'تم حفظ cookies.txt بنجاح — مفعّل تلقائياً ✓']);
+        Response::json(MediaService::saveCookies((string)(Response::body()['cookies'] ?? '')));
     }
 
     Response::error('المسار غير موجود: ' . $path, 404);
